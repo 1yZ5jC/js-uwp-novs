@@ -1,0 +1,39 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<!-- 由 tools\new-manifest.ps1 生成（平台：win8）。改 project.json 或用 tools\gui.ps1 后重新生成 -->
+<Package xmlns="http://schemas.microsoft.com/appx/2010/manifest">
+
+  <Identity Name="NoVS.JSUWP.Demo" Publisher="CN=NoVS JS UWP Demo" Version="1.2.7.0" />
+
+  <Properties>
+    <DisplayName>NoVS JS UWP Demo</DisplayName>
+    <PublisherDisplayName>Local Developer</PublisherDisplayName>
+    <Logo>images\StoreLogo.png</Logo>
+  </Properties>
+
+  <!-- 8.x 清单没有 TargetDeviceFamily，用 Prerequisites 声明 OS 区间。
+       本模板 = 纯 Windows 8.0 目标：6.2.1/6.2.1（8.0 RTM 的正确声明，
+       逐项对照 VS2012 的 Win8 模板与真实 Win8.0 应用样本）。
+       注意：6.3.0 的 MaxVersionTested 声明在 Win8.0 机器上会部署失败
+       （0x80073CF9/0x8007000D，用户实测）——8.0 目标不要写 6.3.0；
+       在 Win10/Server 上验证 8.x 形状请选 win81 平台。 -->
+  <Prerequisites>
+    <OSMinVersion>6.2.1</OSMinVersion>
+    <OSMaxVersionTested>6.2.1</OSMaxVersionTested>
+  </Prerequisites>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="App" StartPage="default.html">
+      <VisualElements DisplayName="NoVS JS UWP Demo" Description="NoVS JS UWP Demo"
+          ForegroundText="light" BackgroundColor="#1f2430"
+          Logo="images\Logo.png"
+          SmallLogo="images\SmallLogo.png">
+        <DefaultTile ShowName="allLogos" />
+        <SplashScreen Image="images\SplashScreen.png" />
+      </VisualElements>
+    </Application>
+  </Applications>
+</Package>

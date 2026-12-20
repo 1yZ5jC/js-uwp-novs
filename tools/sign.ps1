@@ -1,0 +1,139 @@
+﻿<#
+.SYNOPSIS
+  证书 + 签名：New-SelfSignedCertificate（OS 自带）造代码签名证书，
+  再找一台机器上可用的签名命令行（signtool.exe）给 .appx 签名。
+.DESCRIPTION
+  -FetchSigntool  从 nuget.org 下载 Microsoft.Windows.SDK.BuildTools 包，
+                  把其中的 x64 / x86 两套 signtool.exe 解到 tools\signtool\{x64,x86}\
+                  （仅需网络，无需装 SDK）。打包用纯 PowerShell 的 pack.ps1，不需要 makeappx。
+                  宿主是 32 位 PowerShell / ia32 Windows 时，后续自动选用 x86 版签名工具。
+  -Trust          把证书装入 LocalMachine\TrustedPeople（侧载信任要求，需管理员）。
+  -Install        签名后直接 Add-AppxPackage -Path 安装。
+  开发期不需要本脚本：register.ps1 的 loose register 不要求签名。
+ #>
+param(
+  [string]$Package,
+  [string]$Subject = 'CN=NoVS JS UWP Demo',
+  [string]$Out = (Join-Path $PSScriptRoot '..\dist'),
+  [string]$Password = 'novs',
+  [switch]$FetchSigntool,
+  [switch]$Trust,
+  [switch]$Install
+)
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'arch.ps1')   # Get-NovsHostArch / Find-NovsSigntool（x64 / ia32 双架构）
+
+# ---- 0) 可选：获取签名命令行 ----
+if ($FetchSigntool) {
+  $tmp = Join-Path $env:TEMP 'winsdk-buildtools.nupkg'
+  Write-Host '下载 Microsoft.Windows.SDK.BuildTools（内含 signtool.exe，x64 + x86）…'
+  Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK.BuildTools' `
+    -OutFile $tmp -UseBasicParsing
+  $tmpDir = Join-Path $env:TEMP 'winsdk-buildtools'
+  if (Test-Path $tmpDir) { Remove-Item $tmpDir -Recurse -Force }
+  # Windows 8 自带 PowerShell 3.0 没有 Expand-Archive，退回 .NET 的 ZipFile
+  if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+    Expand-Archive -Path $tmp -DestinationPath $tmpDir -Force
+  } else {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($tmp, $tmpDir)
+  }
+  foreach ($arch in @('x64', 'x86')) {
+    $st = Get-ChildItem $tmpDir -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match ('\\' + $arch + '\\') } | Select-Object -First 1
+    if (-not $st) { Write-Warning "nuget 包里没找到 $arch 的 signtool.exe"; continue }
+    $srcDir = $st.Directory
+    # signtool.exe + 同架构全部 *.dll（只复制这两类；不复制同目录的其它工具）
+    $dest = Join-Path $PSScriptRoot ("signtool\{0}" -f $arch)
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Item $st.FullName $dest -Force
+    Get-ChildItem $srcDir -Filter *.dll -File | ForEach-Object { Copy-Item $_.FullName $dest -Force }
+    Write-Host ("signtool[{0}] 已就位：{1}" -f $arch, (Join-Path $dest 'signtool.exe'))
+  }
+}
+
+# ---- 1) 定位要签名的包 ----
+if (-not $Package) {
+  $Package = Get-ChildItem (Resolve-Path $Out) -Filter *.appx -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+}
+if (-not $Package -or -not (Test-Path $Package)) { throw '未找到要签名的 .appx（先运行 pack.ps1）' }
+
+# ---- 2) 证书：复用或新建（带 Code Signing EKU，侧载校验需要）----
+$cert = Get-ChildItem Cert:\CurrentUser\My |
+  Where-Object { $_.Subject -eq $Subject -and $_.HasPrivateKey } |
+  Sort-Object NotAfter -Descending | Select-Object -First 1
+if (-not $cert) {
+  Write-Host "创建自签名代码签名证书：$Subject"
+  try {
+    $cert = New-SelfSignedCertificate -Type Custom -Subject $Subject `
+      -KeyUsage DigitalSignature -FriendlyName 'NoVS JS UWP (self-signed)' `
+      -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(3) `
+      -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+  } catch {
+    # Windows 8/8.1 的 New-SelfSignedCertificate 参数集更老，退回 CodeSigningCert 类型
+    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $Subject `
+      -KeyUsage DigitalSignature -FriendlyName 'NoVS JS UWP (self-signed)' `
+      -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(3)
+  }
+}
+$certDir = Join-Path $PSScriptRoot 'cert'
+New-Item -ItemType Directory -Force -Path $certDir | Out-Null
+$pfxPath = Join-Path $certDir 'dev.pfx'
+$cerPath = Join-Path $certDir 'dev.cer'
+$sec = ConvertTo-SecureString -String $Password -Force -AsPlainText
+Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $sec | Out-Null
+Export-Certificate -Cert $cert -FilePath $cerPath -Type CERT | Out-Null
+Write-Host "证书：$pfxPath"
+Write-Host "证书：$cerPath"
+
+# ---- 3) 找 signtool 并签名（按宿主架构：32 位 PowerShell / ia32 Windows → x86，64 位 → x64）----
+$hostArch = Get-NovsHostArch
+$signtool = $null
+# 3.1 优先用随仓库的双架构工具 tools\signtool\<arch>\signtool.exe
+$projectRoot = Split-Path $PSScriptRoot -Parent
+$signtool = Find-NovsSigntool -Root $projectRoot -Arch $hostArch
+# 3.2 仓库里没有时再找 PATH / Windows Kits（同架构优先；x64 宿主找不到 x64 时可退回 x86）
+if (-not $signtool) {
+  $cands = @()
+  $cmd = Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+  if ($cmd) { $cands += $cmd }
+  foreach ($kitRoot in @('C:\Program Files (x86)\Windows Kits\10\bin', 'C:\Program Files\Windows Kits\10\bin')) {
+    if (-not (Test-Path -LiteralPath $kitRoot)) { continue }
+    foreach ($candArch in @($hostArch, $(if ($hostArch -eq 'x64') { 'x86' } else { 'x64' }))) {
+      $hits = Get-ChildItem -LiteralPath $kitRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        Get-ChildItem -Path (Join-Path $_.FullName ("{0}\signtool.exe" -f $candArch)) -ErrorAction SilentlyContinue
+      } | Select-Object -ExpandProperty FullName
+      if ($hits) { $cands += @($hits) }
+    }
+  }
+  if ($cands.Count -gt 0) {
+    $signtool = $cands | Where-Object { $_ -match ('\\' + $hostArch + '\\') } | Select-Object -First 1
+    if (-not $signtool) { $signtool = $cands | Select-Object -First 1 }
+  }
+}
+
+if (-not $signtool) {
+  Write-Warning '没有找到 signtool.exe。两个选择：'
+  Write-Warning '  A) 开发期根本不需要签名：register.ps1 直接从源码目录注册运行；'
+  Write-Warning '  B) 需要安装真 .appx 时：./sign.ps1 -FetchSigntool 后重跑（或从 Windows SDK 复制 signtool.exe）。'
+  return
+}
+
+Write-Host ("宿主架构：{0}（signtool：{1}）" -f $hostArch, $signtool)
+& $signtool sign /fd SHA256 /f $pfxPath /p $Password $Package
+if ($LASTEXITCODE -ne 0) { throw "signtool 失败，退出码 $LASTEXITCODE" }
+Write-Host "已签名：$Package"
+
+# ---- 4) 信任 + 安装 ----
+if ($Trust) {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if (-not $isAdmin) { throw '-Trust 需要管理员权限（把证书装入 LocalMachine\TrustedPeople）' }
+  Import-Certificate -FilePath $cerPath -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+  Write-Host '已把证书装入 LocalMachine\TrustedPeople'
+}
+if ($Install) {
+  Add-AppxPackage -Path $Package -ForceApplicationShutdown
+  Write-Host "已安装（Add-AppxPackage -Path）：$Package"
+}

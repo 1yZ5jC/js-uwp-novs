@@ -1,0 +1,200 @@
+﻿/* ===== 基础 ===== */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  background: #1f2430;
+  color: #e8eaf2;
+  padding: 64px 20px 20px;
+  font-size: 14px;
+}
+
+/* ===== 顶栏（绝对定位，IE10 下也不会错位）===== */
+#topbar {
+  position: fixed; top: 0; left: 0; right: 0; height: 48px;
+  background: #171b25;
+  border-bottom: 1px solid #2c3344;
+  z-index: 10;
+}
+.brand {
+  position: absolute; left: 16px; top: 0; height: 48px; line-height: 48px;
+  font-weight: 600; white-space: nowrap; overflow: hidden;
+}
+.brand-text { overflow: hidden; text-overflow: ellipsis; }
+.dot {
+  display: inline-block; width: 10px; height: 10px; border-radius: 50%;
+  background: #5b8cff; margin-right: 8px; vertical-align: -1px;
+}
+#topbar nav {
+  position: absolute; right: 16px; top: 0; height: 48px; line-height: 48px;
+  white-space: nowrap;
+}
+#topbar nav button { margin-left: 8px; vertical-align: middle; }
+/* 顶栏“控制台”按钮的按下态：控制台可见时高亮，隐藏时恢复普通样式（点击可重新打开） */
+#btn-console[aria-pressed="true"] { background: #34405c; border-color: #5b8cff; color: #ffffff; }
+#btn-console[aria-pressed="true"]:hover { background: #3d4b6c; }
+
+button {
+  background: #2a3245; color: #e8eaf2;
+  border: 1px solid #3a4258; border-radius: 6px;
+  padding: 6px 12px; cursor: pointer; font-family: inherit; font-size: 12px;
+  line-height: 1.2;
+}
+button:hover { background: #34405c; }
+
+/* ===== 三栏响应式布局 =====
+   宽屏（>= 960px）  ：三列纵向栏并排（时钟 / 待办 / 运行环境）
+   中屏（640–959px） ：两列，第三栏（运行环境）通栏
+   窄面板（<= 639px）或 Windows 8 分屏（snapped）：单列堆叠
+   只用 inline-block + calc（不用 flex/grid/gap），IE10~IE11~EdgeHTML~现代浏览器一致 */
+#cards {
+  max-width: 1180px; margin: 0 auto;
+  font-size: 0;            /* 去掉 inline-block 之间的空白间隙 */
+}
+.card {
+  display: inline-block; vertical-align: top;
+  width: 32%;                                      /* 兜底：calc 不可用时 */
+  width: calc(33.333% - 11px);                     /* 三栏：3*宽 + 2*16px 边距 = 100% - 1px，不依赖 calc 里的除法 */
+  margin: 0 16px 16px 0;
+  padding: 16px;
+  background: #262d3d;
+  border: 1px solid #333c52;
+  border-radius: 12px;
+  font-size: 13px; text-align: left;
+}
+.card:nth-child(3n) { margin-right: 0; }
+.card h2 { font-size: 14px; color: #9fb0d0; font-weight: 600; margin-bottom: 10px; }
+
+#clock-time { font-size: 44px; letter-spacing: 2px; line-height: 1.1; }
+#clock-date { margin-top: 4px; color: #c3cde3; }
+.muted { color: #8a97b5; font-size: 12px; margin-top: 8px; }
+
+/* ===== 待办 ===== */
+#todo-form { margin-top: 2px; white-space: nowrap; }
+#todo-input {
+  display: inline-block; vertical-align: middle;
+  width: 74%; width: calc(100% - 62px);
+  background: #1b2130; color: #e8eaf2;
+  border: 1px solid #3a4258; border-radius: 6px;
+  padding: 8px 10px; font-family: inherit; font-size: 13px;
+  margin-right: 6px;
+}
+#todo-form button { vertical-align: middle; }
+#todo-list { list-style: none; margin-top: 10px; }
+#todo-list li {
+  position: relative;
+  padding: 6px 30px 6px 22px;
+  border-bottom: 1px dashed #333c52;
+  min-height: 30px;
+}
+#todo-list li input { position: absolute; left: 2px; top: 9px; }
+.todo-text { display: block; word-break: break-all; }
+#todo-list li.done .todo-text { text-decoration: line-through; color: #8a97b5; }
+.todo-del {
+  position: absolute; right: 0; top: 4px;
+  border: none; background: transparent; color: #8a97b5;
+  font-size: 16px; padding: 2px 6px; line-height: 1;
+}
+.todo-del:hover { color: #ff7b7b; background: transparent; }
+
+/* ===== 运行环境表 ===== */
+#runtime-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#runtime-table th {
+  text-align: left; color: #9fb0d0; font-weight: 600;
+  padding: 6px 8px 6px 0; white-space: nowrap; vertical-align: top;
+}
+#runtime-table td { color: #dfe5f3; word-break: break-all; padding: 6px 0; }
+
+footer { text-align: center; margin-top: 8px; }
+
+/* ===== devconsole（免 VS 的应用内控制台）=====
+   不用 flexbox：IE10 的 -ms-flexbox 在旧 Win8 宿主上与后续版本有布局差异，
+   面板内部改成纯绝对定位（top/bottom/left/right），IE10~现代浏览器完全一致。 */
+#dc-panel {
+  position: fixed; right: 12px; bottom: 12px;
+  width: 460px; max-width: calc(100vw - 24px);
+  height: 300px; height: 46vh;
+  background: rgba(13, 16, 23, 0.96);
+  border: 1px solid #3a4258; border-radius: 10px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+  z-index: 100; font-size: 12px; text-align: left;
+}
+.dc-head {
+  position: absolute; left: 0; right: 0; top: 0; height: 34px; line-height: 34px;
+  padding: 0 104px 0 10px;
+  border-bottom: 1px solid #2c3344;
+  white-space: nowrap; overflow: hidden;
+}
+.dc-title {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  color: #9fb0d0;
+}
+.dc-btn { position: absolute; top: 5px; right: 8px; padding: 2px 8px; font-size: 12px; margin: 0; }
+.dc-head .dc-btn + .dc-btn { right: 58px; }
+/* 日志滚动区容器（原类名 dc-log：与行类型 dc-log 重名，导致 console.log 行被下面的
+   绝对定位规则劫持而盖在相邻行上，文字重叠；行类型现在改为 dc-k-*，容器改名 dc-logarea） */
+.dc-logarea {
+  position: absolute; left: 0; right: 0; top: 35px; bottom: 37px;
+  overflow-y: auto; padding: 8px 10px;
+  font-family: Consolas, monospace;
+}
+.dc-line {
+  margin: 2px 0;
+  overflow: hidden;          /* 包住浮动的 .dc-time，建立独立块格式化上下文 */
+  zoom: 1;                   /* 触发 IE10 hasLayout：旧引擎下级联高度计算才会正确 */
+  white-space: normal;       /* 正常空白换行；换行写入前已由 oneLine() 收敛成单行 */
+  word-wrap: break-word;     /* 长串（JSON / URL / 文件路径）自动断行 */
+}
+.dc-time {
+  float: left; width: 56px;
+  color: #5b6784;
+}
+.dc-body {
+  display: block; margin-left: 62px;
+  word-wrap: break-word;
+}
+.dc-k-info .dc-body { color: #8fd0ff; }
+.dc-k-warn .dc-body { color: #ffcc66; }
+.dc-k-error .dc-body { color: #ff8080; }
+.dc-k-cmd .dc-body { color: #9fe6a0; }
+.dc-k-ret .dc-body { color: #e8eaf2; }
+.dc-inputrow {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 36px; line-height: 36px;
+  border-top: 1px solid #2c3344;
+  padding: 0 10px; white-space: nowrap;
+}
+.dc-prompt { color: #5b8cff; margin-right: 6px; vertical-align: middle; }
+.dc-input {
+  display: inline-block; vertical-align: middle;
+  width: 80%; width: calc(100% - 20px);
+  height: 24px; line-height: 24px; margin: 0; padding: 0;
+  background: transparent; border: none; outline: none;
+  color: #e8eaf2; font-family: Consolas, monospace; font-size: 12px;
+}
+
+/* ===== 中屏：两栏（运行环境通栏）===== */
+@media screen and (max-width: 959px) {
+  .card { width: 48%; width: calc(50% - 11px); }
+  .card:nth-child(3n) { margin-right: 16px; }
+  .card:nth-child(2n) { margin-right: 0; }
+  #card-runtime { width: 100%; margin-right: 0; }
+}
+
+/* ===== 窄面板 / Windows 8 分屏（snapped 320px）：单栏堆叠 ===== */
+@media screen and (max-width: 639px), screen and (-ms-view-state: snapped) {
+  body { padding: 56px 12px 16px; }
+  .brand { left: 10px; }
+  .brand-text { display: none; }          /* 窄屏只留圆点，避免和操作按钮相撞 */
+  #topbar nav { right: 8px; }
+  #topbar nav button { margin-left: 4px; padding: 5px 7px; font-size: 11px; }
+  #cards { max-width: none; }
+  .card, .card:nth-child(2n), .card:nth-child(3n), #card-runtime {
+    display: block; width: 100%; margin: 0 0 12px 0;
+  }
+  .card { padding: 14px; }
+  #clock-time { font-size: 36px; }
+  #dc-panel {
+    left: 8px; right: 8px; bottom: 8px; width: auto; max-width: none;
+    height: 240px; height: 38vh;
+  }
+}

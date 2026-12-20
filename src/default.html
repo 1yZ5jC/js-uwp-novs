@@ -1,0 +1,57 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>NoVS JS UWP Demo</title>
+  <link rel="stylesheet" href="css/default.css" />
+  <!-- 全平台（Win8.0 / 8.1 / 10）共用的唯一页面（1.2.4.0 起合并原 Win8.0 专用页 default-win8.html）：
+       - Win10 的本地上下文有宿主 CSP（script-src ms-appx: 'unsafe-eval' blob:），
+         内联 <script> 与 onclick 之类的内联事件会被拦截——脚本必须全部外链，本页无任何内联 JS。
+       - devconsole.js 必须最先加载，才能捕获后续脚本（main.js）的报错。
+       - 两个 <script src> 统一放在 </body> 前：此时页面元素已存在，devconsole/main 直接初始化，
+         不依赖 DOMContentLoaded；同时避开 1.2.0.0 把外链脚本放 <head> 时真 Win8.0 上“页面能打开但 JS 不运行”的问题。
+       - 历史：1.2.1.0/1.2.2.0 曾用全内联单页、1.2.3.0 曾用“CSS 内联 + JS 外链”专用页做试验。 -->
+</head>
+<body>
+  <div id="bootbar" style="position:fixed;left:0;right:0;top:0;z-index:9999;padding:4px 8px;background:#7a1f1f;color:#fff;font:12px Consolas,monospace;">启动自检：JavaScript 尚未执行（若一直看到本提示，请把此画面截图反馈）</div>
+  <header id="topbar">
+    <div class="brand"><span class="dot"></span><span class="brand-text">JS UWP · 无 Visual Studio 工具链</span></div>
+    <nav>
+      <button id="btn-log" type="button">写条日志</button>
+      <button id="btn-throw" type="button">抛个异常</button>
+      <button id="btn-reload" type="button">重启 (F5)</button>
+      <button id="btn-console" type="button" aria-pressed="false">控制台</button>
+    </nav>
+  </header>
+
+  <main id="cards">
+    <section class="card" id="card-clock">
+      <h2>时钟</h2>
+      <div id="clock-time">--:--:--</div>
+      <div id="clock-date"></div>
+      <div id="clock-uptime" class="muted"></div>
+    </section>
+
+    <section class="card" id="card-todo">
+      <h2>待办（localStorage 持久化）</h2>
+      <form id="todo-form">
+        <input id="todo-input" type="text" placeholder="新待办，回车添加" autocomplete="off" />
+        <button type="submit">添加</button>
+      </form>
+      <ul id="todo-list"></ul>
+      <div class="muted" id="todo-count"></div>
+    </section>
+
+    <section class="card" id="card-runtime">
+      <h2>运行环境</h2>
+      <table id="runtime-table"></table>
+    </section>
+  </main>
+
+  <footer class="muted">loose-register 工作流：改源码 → 重启应用即生效，没有构建这一步</footer>
+
+  <!-- 脚本放在页面末尾（</body> 前）：元素已存在，直接初始化，不依赖 DOMContentLoaded -->
+  <script src="js/devconsole.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>
