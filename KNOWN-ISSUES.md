@@ -230,6 +230,11 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
   显式传入不一致时警告。实测：`build-signed.ps1 -Platform win10 -Publisher 'CN=NoVS PubTest'`
   → exit 0（清单 Publisher 正确、证书自动创建 `Source=created-new`、`Successfully signed`、
   project.json 不被改写）；幂等复用（二次调用 `Source=file`）；`-Subject` 不一致警告正确。
+  **证书过期自动续期（同日补充，实测）**：`NotAfter <=` 当前时间视为过期——pfx 过期先归档
+  `*.expired.pfx/.cer` 再重新生成；库内过期证书跳过不导出；30 天内到期仅警告（不自动换证，
+  保护已分发且未加时间戳包的信任链）；pfx 密码不匹配明确报错。实测四场景：过期库证书 →
+  跳过并新建（created-new，新证书 3 年有效）；过期 pfx → 归档 + 重生成（`*.expired` 存在、
+  原路径新证书有效）；20 天到期 → 警告 + 复用（file 未换证）；密码不匹配 → 明确报错。
   **本沙箱环境边界**：本环境对 2026-12-23 当天新建的密钥容器存在异常——signtool 跨调用使用当天
   新钥报 `SignerSign() failed (0x8007000B)`（CNG/CAPI、x64/x86、pfx 与 /sha1 路由一致；12/19 的
   `dev.pfx` 正常；.NET 对新钥签名正常；证书结构与容器 ACL 字节级一致），同一调用内“建证书→签
