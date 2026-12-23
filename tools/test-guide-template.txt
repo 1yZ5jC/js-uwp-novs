@@ -11,7 +11,8 @@
 __DEPS_LINE__
   dev.cer                 自签名测试证书（发布者 CN=NoVS JS UWP Demo）
   install.ps1             通用一键安装脚本（管理员 PowerShell，兼容 Win8 自带 PS 3.0；
-                          自动检查清单的框架依赖，缺失/过旧时先安装 deps\ 里随包携带的官方 WinJS 包）
+                          自动检查清单的框架依赖，缺失/过旧时先安装 deps\ 里随包携带的官方 WinJS 包；
+                          仅 8.x 平台声明 WinJS 依赖时才有 deps\——win10 UWP 没有 WinJS 运行库，无此项）
   dump-logs.ps1           失败时导出诊断日志到桌面 novs-diag.txt
   测试指引.txt             本文件
 
@@ -34,7 +35,8 @@ __BUILD_NOTES__
      .\install.ps1
    脚本会：导入证书到 LocalMachine\TrustedPeople（无 PKI 模块时自动用 certutil）→
    检查开发者许可证（Win8/8.1 需有效开发者许可证，按提示运行
-   Show-WindowsDeveloperLicenseRegistration 注册，免费）→ 读取应用清单的 PackageDependency：
+   Show-WindowsDeveloperLicenseRegistration 注册，免费）→ 读取应用清单的 PackageDependency
+   （仅 8.x 平台声明 WinJS 依赖时存在；win10 UWP 没有 WinJS 运行库，清单不含依赖）：
    已安装且版本满足则跳过；缺失/过旧时先安装本目录 deps\ 里随包携带的官方 WinJS 框架包 →
    卸载同名旧包（保留用户数据）→ 安装本目录最新的 .appx；失败时自动打印
    Get-AppxLog / TWinUI / AppModel 事件。
@@ -104,9 +106,11 @@ __BUILD_NOTES__
   同步 dev.cer、install.ps1、dump-logs.ps1 并生成本指引（末尾带平台标记）。
 - 包内不含 resources.pri / priconfig.xml / default-win8.html / WinJS 内置拷贝；包内文本文件（default.html、
   css/default.css、js/devconsole.js、js/main.js）全部带 UTF-8 BOM（8.x 注册期预编译 JS 字节码必需）。
-- WinJS 官方框架包方案（应用真的使用 WinJS 时）：tools\WinJS\ 固定存放 Microsoft 官方签名框架包；
-  build-signed.ps1 -UseWinJS 校验 SHA256/身份/版本/Framework/签名后复制到 dist\<平台>\deps\；
-  install.ps1 先检查清单 PackageDependency 并在缺失/过旧时安装 deps\ 官方包，再安装应用。
+- WinJS 官方框架包方案（仅 win81/win8/win8rp——应用真的使用 WinJS 时）：tools\WinJS\ 固定存放
+  Microsoft 官方签名框架包；build-signed.ps1 -UseWinJS 校验 SHA256/身份/版本/Framework/签名后
+  复制到 dist\<平台>\deps\；install.ps1 先检查清单 PackageDependency 并在缺失/过旧时安装 deps\
+  官方包，再安装应用。Windows 10/11 UWP 没有 WinJS 运行库：win10 不能使用 -UseWinJS
+  （构建/清单生成会明确报错），UWP 应用若需 WinJS 只能随应用本地打包 WinJS JS 库。
 - devconsole.js：日志滚动区容器 .dc-logarea；每条日志行 .dc-line dc-k-<kind>；时间戳浮动、正文块级、
   word-wrap:break-word；window.dc = { show, hide, toggle, isVisible, clear, log }；
   setVisible() 同步 #btn-console 的 aria-pressed 与 CSS 高亮；console.* 劫持/事件注册各步 try/catch；

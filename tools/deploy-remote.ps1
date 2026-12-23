@@ -21,6 +21,9 @@ param(
   [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
   [string]$Version,
   [switch]$UseWinJS,
+  # 签名时间戳（透传 build-signed.ps1；-Timestamp 用默认公开服务器，-TimestampServer 指定并启用）
+  [string]$TimestampServer = '',
+  [switch]$Timestamp,
   [string]$RemoteDir = 'C:\NoVSDeploy'
 )
 
@@ -32,6 +35,8 @@ $buildArgs = @{}
 if ($Platform) { $buildArgs.Platform = $Platform }
 if ($Version) { $buildArgs.Version = $Version }
 if ($UseWinJS) { $buildArgs.UseWinJS = $true }
+if ($Timestamp) { $buildArgs.Timestamp = $true }
+if ($TimestampServer) { $buildArgs.TimestampServer = $TimestampServer }
 & (Join-Path $PSScriptRoot 'build-signed.ps1') @buildArgs | Out-Null
 
 $pj = Get-Content (Join-Path $PSScriptRoot 'project.json') -Raw -Encoding UTF8 | ConvertFrom-Json

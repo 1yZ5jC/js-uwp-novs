@@ -6,8 +6,9 @@
   系统直接从源码目录读文件：不复制、不打包、不签名，改完代码重跑一次就生效。
   前提：开发者模式已开启（设置 → 更新和安全 → 开发者选项，或组策略/注册表
   HKLM\...\AppModelUnlock\AllowDevelopmentWithoutDevLicense = 1）。
-  清单声明了 WinJS 框架依赖（useWinJS=true）时，本脚本会自动检查本机框架版本，
-  缺失/过旧时从 tools\WinJS\ 安装随仓库携带的官方框架包（无需先装 SDK）。
+  清单声明了 WinJS 框架依赖（useWinJS=true；仅 win81/win8/win8rp——win10 UWP 没有 WinJS 运行库）
+  时，本脚本会自动检查本机框架版本，缺失/过旧时从 tools\WinJS\ 安装随仓库携带的官方框架包
+  （无需先装 SDK）。
  #>
 param(
   [string]$Src = (Join-Path $PSScriptRoot '..\src'),

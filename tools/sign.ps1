@@ -8,8 +8,12 @@
                   （仅需网络，无需装 SDK）。打包用纯 PowerShell 的 pack.ps1，不需要 makeappx。
                   宿主是 32 位 PowerShell / ia32 Windows 时，后续自动选用 x86 版签名工具。
   -Trust          把证书装入 LocalMachine\TrustedPeople（侧载信任要求，需管理员）。
-  -Install        签名后直接 Add-AppxPackage -Path 安装（清单声明 WinJS 依赖时，会先按需
-                  从包旁 deps\ 或 tools\WinJS\ 安装随包携带的官方框架包）。
+  -Install        签名后直接 Add-AppxPackage -Path 安装（清单声明 WinJS 依赖时——仅 win81/win8/win8rp
+                  的 WinJS 框架依赖，Windows 10/11 UWP 没有 WinJS 运行库——会先按需从包旁 deps\ 或
+                  tools\WinJS\ 安装随包携带的官方框架包）。
+  -Timestamp      签名时通过公开时间戳服务器副署 RFC 3161 时间戳（默认 http://timestamp.digicert.com；
+                  失败自动回退兼容 /t；不传则保持裸签名、不联网）。
+  -TimestampServer <url>  自定义时间戳服务器 URL（传该参数即启用时间戳；断网/不可达会明确报错）。
   开发期不需要本脚本：register.ps1 的 loose register 不要求签名。
  #>
 param(
@@ -17,6 +21,8 @@ param(
   [string]$Subject = 'CN=NoVS JS UWP Demo',
   [string]$Out = (Join-Path $PSScriptRoot '..\dist'),
   [string]$Password = 'novs',
+  [string]$TimestampServer = '',
+  [switch]$Timestamp,
   [switch]$FetchSigntool,
   [switch]$Trust,
   [switch]$Install
@@ -124,8 +130,15 @@ if (-not $signtool) {
 }
 
 Write-Host ("宿主架构：{0}（signtool：{1}）" -f $hostArch, $signtool)
-& $signtool sign /fd SHA256 /f $pfxPath /p $Password $Package
-if ($LASTEXITCODE -ne 0) { throw "signtool 失败，退出码 $LASTEXITCODE" }
+$serverSpecified = $PSBoundParameters.ContainsKey('TimestampServer')
+$timestampUrl = Resolve-NovsTimestampSetting -Timestamp:$Timestamp -TimestampServer $TimestampServer -ServerSpecified:$serverSpecified
+if ($timestampUrl) {
+  Write-Host ("时间戳服务器：{0}（优先 RFC 3161 /tr + /td sha256，失败自动回退兼容 /t）" -f $timestampUrl)
+}
+$signResult = Invoke-NovsSigntoolSign -SigntoolPath $signtool -PfxPath $pfxPath -PackagePath $Package -Password $Password -TimestampServer $timestampUrl
+if ($signResult.TimestampMode -ne 'None') {
+  Write-Host ("已附加时间戳（{0}）：{1}" -f $signResult.TimestampMode, $timestampUrl)
+}
 Write-Host "已签名：$Package"
 
 # ---- 4) 信任 + 安装 ----

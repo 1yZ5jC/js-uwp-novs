@@ -1,8 +1,10 @@
 # js-uwp-novs —— 免 Visual Studio 的 JS UWP 开发工具链
 
 > 本项目在 **Windows Server 2022（build 20348，无任何 Windows SDK、无 Visual Studio）** 上
-> 实机验证通过（当前 1.2.9.0：四平台默认包与 `-UseWinJS` 官方框架包携带方案均已实测）：
-> 改 HTML/JS → 注册运行 → 打包 .appx → 自签名证书签名 → 真机安装 → 启动，
+> 实机验证通过（当前 1.2.9.0：四平台默认包实测通过；`-UseWinJS` 官方框架包方案适用于
+> win81 / win8 / win8rp——**Windows 10/11 UWP 没有 WinJS 运行库**，win10 不支持框架依赖；
+> 另支持签名时通过公开时间戳服务器副署 RFC 3161 时间戳）：
+> 改 HTML/JS → 注册运行 → 打包 .appx → 自签名证书签名（可选时间戳）→ 真机安装 → 启动，
 > 全程只用了 PowerShell + 系统自带组件 + 一个外部签名命令行（signtool）。
 
 > **命名澄清**：本项目覆盖四代目标形态——**Windows 8.0（WinJS 1.0，当年叫 Windows Store
@@ -145,12 +147,16 @@ powershell -ExecutionPolicy Bypass -File tools\uninstall.ps1
 
 ## 6. 打包与分发（统一主线 + 三条路线）
 
-全平台统一入口：`powershell -File tools\build-signed.ps1 -Platform win10|win81|win8|win8rp [-Version x.y.z.w] [-UseWinJS]`。
+全平台统一入口：`powershell -File tools\build-signed.ps1 -Platform win10|win81|win8|win8rp [-Version x.y.z.w] [-UseWinJS] [-Timestamp] [-TimestampServer <url>]`。
 产物固定输出到 `dist\<平台>\`：`NoVS.JSUWP.Demo_<版本>_neutral.appx`、`dev.cer`、`install.ps1`、
 `dump-logs.ps1`、`测试指引.txt`（清理该目录旧 `.appx` 与历史遗留文件；四平台目录互不覆盖）；
-仅当应用真的使用 WinJS（`-UseWinJS` 或 `project.json` 的 `useWinJS=true`）时，清单声明对应平台
+仅当应用真的使用 WinJS（`-UseWinJS` 或 `project.json` 的 `useWinJS=true`，**仅 win81/win8/win8rp——
+win10 UWP 没有 WinJS 运行库，传 `-UseWinJS` 会明确报错**）时，清单声明对应平台
 `PackageDependency`，校验 `tools\WinJS\` 官方框架包并把该 `.appx` 复制到 `dist\<平台>\deps\`；
 未启用时清单无 `PackageDependency`、交付目录不含 `deps\`（旧 `deps\` 会被清理）。
+签名默认裸签名（不联网）；传 `-Timestamp` 用默认公开服务器（`http://timestamp.digicert.com`）副署
+RFC 3161 时间戳，`-TimestampServer <url>` 指定服务器（隐含启用）；时间戳失败自动回退兼容 `/t`，
+两者都失败则明确报错。
 Windows 8.0 / Win8 Release Preview 没有单独的构建入口或交付目录，只是 `-Platform` 的两个取值；
 win8 / win8rp / win81 自动经过 `check-80compat.ps1` 与 UTF-8 BOM 归一化，四平台统一经过共用页自检、
 清单校验（含末尾平台标记）、纯 PowerShell `pack.ps1` 打包、signtool 签名与包内逐项自检。
@@ -172,6 +178,14 @@ powershell -File tools\sign.ps1 -Out dist\win10 -Trust -Install     # 单独签�
 * `sign.ps1` 首次运行会创建自签名代码签名证书（当前用户存储），导出 `tools\cert\dev.pfx/.cer`；
   `-Trust` 把 .cer 装入 `LocalMachine\TrustedPeople`（需管理员）；证书主题必须与清单
   `<Identity Publisher>` 一致（默认 `CN=NoVS JS UWP Demo`）。
+* **时间戳副署（1.2.9.0 起）**：`sign.ps1` / `build-signed.ps1` 支持 `-Timestamp`（默认公开服务器
+  `http://timestamp.digicert.com`）与 `-TimestampServer <url>`（自定义并启用）。实现为 signtool 的
+  `/tr <url> /td sha256`（RFC 3161），失败自动回退兼容 `/t <url>`；两种方式都失败时报错并保留
+  退出码（不静默产出无时间戳包）。不传参数则保持裸签名、不联网。本机实测：
+  `build-signed.ps1 -Platform win8 -UseWinJS -Timestamp` 与 `-Platform win10 -Timestamp` 产出的包
+  `Get-AuthenticodeSignature` 显示 `TimeStamperCertificate = CN=DigiCert SHA256 RSA4096 Timestamp
+  Responder 2026 1`、Status=Valid；服务器不可达（127.0.0.1:9）时两种模式均报
+  "timestamp server either could not be reached"，脚本明确报错退出。
 * `signtool.exe` 已随仓库按 **x64 / x86 双架构**就位：`tools\signtool\{x64,x86}\`
   （取自 nuget 包 `Microsoft.Windows.SDK.BuildTools` 10.0.28000.3231：signtool.exe + 同架构全部 `*.dll`）。
   `sign.ps1 -FetchSigntool` 可重新下载并一次铺好两套（PS3 无 `Expand-Archive` 时自动退回 .NET
@@ -289,21 +303,24 @@ XML 解析、pack / signtool 签名与四平台本机安装激活验证（含 wi
 | VisualElements | `uap:VisualElements`：`Square150x150Logo` + `Square44x44Logo`，`uap:SplashScreen` | `m2:VisualElements`：`Square150x150Logo` + `Square30x30Logo`，`m2:SplashScreen` | `VisualElements`：`Logo`(150) + `SmallLogo`(30)，`DefaultTile`，`SplashScreen` | 同 win8（2010 版 `VisualElements`：`Logo`/`SmallLogo`/`DefaultTile`/`SplashScreen`） |
 | 图标引用 | 44 / 150 / StoreLogo(50) / SplashScreen(620×300) | 150 / 30 / StoreLogo(50) / SplashScreen | 150 / 30 / StoreLogo(50) / SplashScreen | 150 / 30 / StoreLogo(50) / SplashScreen |
 | `check-80compat.ps1` | 不强制（代码仍为 ES5 共用） | 强制（IE11 内核静态扫描） | 强制（IE10 内核静态扫描） | 强制（IE10 内核静态扫描） |
-| `-UseWinJS` 依赖（应用真的使用 WinJS 时） | `Microsoft.WinJS.1.0`（MinVersion `1.0.9200.20789`；UAP 依赖带 `Publisher`） | `Microsoft.WinJS.2.0`（`1.0.9600.17018`） | `Microsoft.WinJS.1.0`（`1.0.9200.20789`） | `Microsoft.WinJS.1.0.RC`（**`1.0.8377.0`**） |
+| `-UseWinJS` 依赖（应用真的使用 WinJS 时） | **不支持**（UWP 没有 WinJS 运行库，传 `-UseWinJS` 会明确报错） | `Microsoft.WinJS.2.0`（`1.0.9600.17018`） | `Microsoft.WinJS.1.0`（`1.0.9200.20789`） | `Microsoft.WinJS.1.0.RC`（**`1.0.8377.0`**） |
 | 构建产物目录 | `dist\win10\` | `dist\win81\` | `dist\win8\` | `dist\win8rp\` |
 
 **WinJS 官方框架包（`tools\platforms.ps1` 的 `WinJSPackage` + `tools\WinJS\`，单一事实来源）**：
 
 | 平台 | `PackageDependency Name` | MinVersion（= 官方包 Version） | 随仓库官方包 `tools\WinJS\` | SHA256 |
 | --- | --- | --- | --- | --- |
-| win10 / win8 | `Microsoft.WinJS.1.0` | `1.0.9200.20789` | `Microsoft.WinJS.1.0_1.0.9200.20789_neutral__8wekyb3d8bbwe.appx` | `3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F` |
+| win8 | `Microsoft.WinJS.1.0` | `1.0.9200.20789` | `Microsoft.WinJS.1.0_1.0.9200.20789_neutral__8wekyb3d8bbwe.appx` | `3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F` |
 | win81 | `Microsoft.WinJS.2.0` | `1.0.9600.17018` | `Microsoft.WinJS.2.0_1.0.9600.17018_neutral__8wekyb3d8bbwe.appx` | `550AE3BD8714F8237DC09AEDCED93E05EEF93EBBB096049BAB8CCEED060107D2` |
 | win8rp | `Microsoft.WinJS.1.0.RC` | `1.0.8377.0` | `Microsoft.WinJS.1.0.RC_1.0.8377.0_neutral__8wekyb3d8bbwe.appx` | `C0B7784F459BE8F0F717691415F604FBFA28E34867BF3C92564CE2F113045C81` |
+| win10 | **不适用** | — | — | —（UWP 没有 WinJS 运行库） |
 
 * 三个官方包均为 Microsoft 签名、`neutral` 架构、清单 `Framework=true`；清单发布者为
   `CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US`。
-* **win10 的 UAP 清单 `PackageDependency` 必填 `Publisher`**（缺失会在部署时报 `0xC00CE020` 清单无效）；
-  win8 / win81 / win8rp（appx/2010 清单）只写 `Name` + `MinVersion`。
+* **Windows 10/11 UWP 没有 WinJS 运行库**：WinJS 1.0 / 2.0 官方框架包是 Windows 8 / 8.1 商店应用
+  时代的框架，UWP 不存在对应的框架包，UWP 清单声明 `Microsoft.WinJS` 依赖既无意义也会被
+  构建工具链拒绝。UWP 应用若确实要用 WinJS，请把 WinJS JS 库（如 WinJS 4.x 开源版）随应用
+  本地打包并用相对路径引用——这不是框架依赖，不走 `deps\`。
 * 默认 `tools\project.json` 为 `platform=win10`、`version=1.2.9.0`、`useWinJS=false`：本演示应用不使用 WinJS，
   因此默认清单不声明依赖、交付目录不含 `deps\`。
 
@@ -349,28 +366,34 @@ UA 与 win8 相同（`MSIE 10.0; Windows NT 6.2; Trident/6.0; MSAppHost/1.0`）�
 **真 Win8RP（6.2.8400）机器不在本环境，最终部署/运行结果待真机确认**（若真机因无 PRI
 或 RC 框架差异拒装，按反馈再调整）。
 
-**WinJS 的真实用法与官方框架包交付方案（1.2.9.0 起）**：真实 8.x 应用**不内置** WinJS 库，
-而是两步——① 清单声明框架包依赖：`<Dependencies><PackageDependency Name="Microsoft.WinJS.1.0" MinVersion="1.0.9200.20789" /></Dependencies>`
-（win10 UAP 另带 `Publisher`；win81 用 `Microsoft.WinJS.2.0` `1.0.9600.17018`；win8rp 用
-`Microsoft.WinJS.1.0.RC` `1.0.8377.0`）；② 页面里用**框架引用**（`//包名/...` 经包图解析到框架包）：
+**WinJS 的真实用法与官方框架包交付方案（1.2.9.0 起；按"UWP 没有 WinJS 运行库"修正）**：
+真实 8.x 应用**不内置** WinJS 库，而是两步——① 清单声明框架包依赖：`<Dependencies><PackageDependency Name="Microsoft.WinJS.1.0" MinVersion="1.0.9200.20789" /></Dependencies>`
+（win81 用 `Microsoft.WinJS.2.0` `1.0.9600.17018`；win8rp 用
+`Microsoft.WinJS.1.0.RC` `1.0.8377.0`；**win10/UWP 不适用——没有 WinJS 运行库，不能声明**）；
+② 页面里用**框架引用**（`//包名/...` 经包图解析到框架包）：
 `<script src="//Microsoft.WinJS.1.0/js/base.js"></script>`（win81 为 `//Microsoft.WinJS.2.0/...`，
 win8rp 为 `//Microsoft.WinJS.1.0.RC/...`）。工具链按如下方式支持，全部以 `tools\platforms.ps1` 的
-`WinJSPackage` 为单一事实来源：
+`WinJSPackage`（含 `SupportsWinJS` 开关）为单一事实来源：
 
 * **`tools\WinJS\` 固定携带官方框架包**（上表三枚，文件名与 SHA256 登记在平台档案；
   `$WinJSOfficialPublisher` 统一定义发布者）。不联网抓取、不接受改名/重签/替换版本。
-* **`tools\get-winjs.ps1 [-Platform win10|win81|win8|win8rp] [-Install]`**：逐平台用
+  win10 平台档案**不含** `WinJSPackage`（`SupportsWinJS=false`）。
+* **`tools\get-winjs.ps1 [-Platform win81|win8|win8rp] [-Install]`**：逐平台用
   `Test-NovsWinJSPackage` 校验——文件存在、SHA256 与档案一致、包清单 Identity 的
   Name/Version/Arch=neutral/Publisher、`Properties/Framework=true`、`AppxSignature.p7x` 存在、
   （系统支持时）Authenticode 有效且签名者为 Microsoft；并显示本机已安装版本是否满足。
   `-Install` 对缺失/过旧项执行 `Add-AppxPackage -Path` 安装（本机 loose 开发前可用）。
+  不传 `-Platform` 时只校验支持 WinJS 的平台（win81/win8/win8rp）；传 `-Platform win10` 会
+  明确报错（UWP 没有 WinJS 运行库）。
   SHA256 用纯 .NET 实现（不依赖 PS4+ 的 `Get-FileHash`），Authenticode 先试 `-LiteralPath`，失败回退 `-FilePath`，
   兼容 Windows 8 自带 PowerShell 3.0。
-* **`tools\build-signed.ps1 -Platform <平台> -UseWinJS [-Version x.y.z.w]`**：启用时先校验对应官方包
-  （失败即停），`new-manifest.ps1` 生成含 `PackageDependency` 的清单（`MinVersion` 必须等于官方包版本；
-  win10 带 `Publisher`），打包后把官方包复制到 `dist\<平台>\deps\` 并复核 SHA256。未启用时清单不含
-  `PackageDependency`、原有 `deps\` 会被删除。`-UseWinJS` 会把 `project.json` 的 `useWinJS` 写为 `true`，
-  `-UseWinJS:$false` 写为 `false`；不传则沿用 `project.json` 现有值。
+* **`tools\build-signed.ps1 -Platform <平台> -UseWinJS [-Version x.y.z.w]`（仅 win81/win8/win8rp）**：
+  启用时先校验对应官方包（失败即停），`new-manifest.ps1` 生成含 `PackageDependency` 的清单
+  （`MinVersion` 必须等于官方包版本），打包后把官方包复制到 `dist\<平台>\deps\` 并复核 SHA256。
+  未启用时清单不含 `PackageDependency`、原有 `deps\` 会被删除。`-UseWinJS` 会把 `project.json`
+  的 `useWinJS` 写为 `true`，`-UseWinJS:$false` 写为 `false`；不传则沿用 `project.json` 现有值。
+  **win10 + `-UseWinJS`（或 `useWinJS=true`）会在写 project.json 之前明确报错**，并提示传
+  `-UseWinJS:$false` 归位或把 WinJS JS 库随应用本地打包。
 * **`tools\install.ps1`（随交付目录分发，PS3 兼容）**：读取 appx 内 `AppxManifest.xml` 的
   `PackageDependency`；用 `Get-AppxPackage` 检查本机已装版本，已满足则跳过，未安装或过旧时在
   脚本旁 `deps\`（`-DepsDir` 可覆盖）及 appx 所在目录的 `deps\` 中查找同名且版本 >= `MinVersion`
@@ -379,12 +402,15 @@ win8rp 为 `//Microsoft.WinJS.1.0.RC/...`）。工具链按如下方式支持，
   `本应用清单未声明框架依赖（无 PackageDependency），跳过 WinJS 框架包检查。`
 * **本机 loose 开发与 `sign.ps1 -Install`**：`register.ps1` 与 `sign.ps1 -Install` 也会读取清单依赖，
   缺失/过旧时从 `tools\WinJS\`（`sign.ps1` 优先包旁 `deps\`，再 `tools\WinJS\`）自动安装官方包。
-* **旧“提取框架包到 `src\WinJS` 内置拷贝”方案已废弃**：`src\WinJS` 不再随源码提交；
+* **旧“提取框架包到 `src\WinJS` 内置拷贝”方案已废弃（8.x）**：`src\WinJS` 不再随源码提交；
   若 `default.html` 仍引用 `/WinJS/...`，`build-signed.ps1` 会报错要求改用框架引用；
   页面无该引用时旧的 `src\WinJS` 会被清理；包内自检禁止出现 `WinJS/js/base.js`。
-  若页面引用 `//Microsoft.WinJS.*` 但 `useWinJS=false`，构建给出警告（清单不声明依赖，运行时会找不到框架）。
+  若页面引用 `//Microsoft.WinJS.*` 但 `useWinJS=false`，构建给出警告——8.x 平台提示启用
+  `-UseWinJS`，win10 平台提示 UWP 没有 WinJS 运行库、应随应用本地打包 JS 库。
 * **真实边界**：应用不用 WinJS 时不应勾选/传 `-UseWinJS`；一旦声明依赖，目标机必须已有满足版本的框架包，
   或交付目录同时携带 `deps\` 并由 `install.ps1` 安装。真 8.0 RTM / 真 Win8RP 上的框架包安装与加载结果仍需真机确认。
+  **UWP（win10）的 WinJS 用法只有一种：随应用本地打包 WinJS JS 库**（如 WinJS 4.x 开源版），
+  清单不声明任何 WinJS 依赖。
 
 **“真 8.0 / 8RP 可用”的三层保障（宿主架构事实，含 1.2.8.0 / 1.2.9.0 实测）**：本机系统里只有现代
 `wwahost.exe`（10.0.20348.1）一个宿主二进制，但加载 6.2.x 清单时会**进入 Windows 8 兼容模式**：
@@ -429,7 +455,7 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
 | 开发凭据 | 开发者模式开关（注册表即可） | **开发者许可证**：`Show-WindowsDeveloperLicenseRegistration` 注册（免费微软账户，约 30 天续期），`Get-WindowsDeveloperLicense` 验证 | 同 8.1（install.ps1 会自动检查许可证） |
 | 签名证书 | `New-SelfSignedCertificate -Type Custom -TextExtension ...` | 参数集更老：退回 `-Type CodeSigningCert` | 同 8.1 |
 | 渲染引擎 | Trident 系 | IE11 | IE10（ES5 以内最稳；Win8RP 同代 IE10 内核） |
-| WinJS（仅勾选时声明并随 `dist\<平台>\deps\` 携带对应官方框架包） | WinJS 1.0（`1.0.9200.20789`，UAP 依赖带 `Publisher`） | WinJS 2.0（`1.0.9600.17018`） | WinJS 1.0（`1.0.9200.20789`；win8rp 为 WinJS 1.0 RC `1.0.8377.0`） |
+| WinJS（仅勾选时声明并随 `dist\<平台>\deps\` 携带对应官方框架包） | **无 WinJS 运行库**（UWP 不支持框架依赖；需用 WinJS 时随应用本地打包 JS 库） | WinJS 2.0（`1.0.9600.17018`） | WinJS 1.0（`1.0.9200.20789`；win8rp 为 WinJS 1.0 RC `1.0.8377.0`） |
 
 `tools\` 里已内置的兼容：
 
@@ -713,11 +739,12 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
       应用真的使用 WinJS 时由构建校验并携带微软官方 `.appx`，目标机缺失/过旧时 `install.ps1` 先自动安装。
     - **官方包单一来源**：`tools\platforms.ps1` 顶部定义
       `$WinJSOfficialPublisher = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'`，
-      每个平台 `WinJSPackage` 含 `Name/Version/File/Sha256/Publisher`：
-      win10/win8 → `Microsoft.WinJS.1.0` `1.0.9200.20789`（SHA256 `3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F`）；
+      每个支持 WinJS 的平台 `WinJSPackage` 含 `Name/Version/File/Sha256/Publisher`：
+      win8 → `Microsoft.WinJS.1.0` `1.0.9200.20789`（SHA256 `3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F`）；
       win81 → `Microsoft.WinJS.2.0` `1.0.9600.17018`（SHA256 `550AE3BD8714F8237DC09AEDCED93E05EEF93EBBB096049BAB8CCEED060107D2`）；
       win8rp → `Microsoft.WinJS.1.0.RC` `1.0.8377.0`（SHA256 `C0B7784F459BE8F0F717691415F604FBFA28E34867BF3C92564CE2F113045C81`）。
       三枚官方包固定放在 `tools\WinJS\`（均 Microsoft 签名、`neutral`、`Framework=true`）。
+      **更正（见 #31）**：win10 UWP 没有 WinJS 运行库，不设 `WinJSPackage`。
     - **校验与获取**：新增 `tools\winjs.ps1`（`Get-NovsAppxManifestText` / `Get-NovsManifestDependencyList` /
       `Get-NovsInstalledAppxVersion` / `Get-NovsFileSha256` / `Test-NovsWinJSPackage` /
       `Find-NovsFrameworkPackageCandidate` / `Install-NovsFrameworkDependencies`）。
@@ -726,15 +753,15 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
       系统支持时 Authenticode 有效且签名者与 Microsoft 发布者一致；SHA256 用 .NET 实现（不依赖 PS4+ 的
       `Get-FileHash`，PS3 可用），`Get-AuthenticodeSignature` 先 `-LiteralPath` 失败回退 `-FilePath`。
       `get-winjs.ps1` 逐平台列出校验结果与本机已安装版本，`-Install` 用 `Add-AppxPackage -Path` 安装缺失/过旧项。
-    - **清单与构建**：`new-manifest.ps1` 的 `MinVersion` 固定等于平台官方包版本；win10 的 UAP 清单
-      `PackageDependency` 追加 `Publisher`（缺 `Publisher` 的 UAP 清单部署会报 `0xC00CE020`，实测补齐后通过）；
+    - **清单与构建**：`new-manifest.ps1` 的 `MinVersion` 固定等于平台官方包版本；
       `-WinJSMinVersion` 仅保留兼容，显式传入必须等于档案版本，否则报错。
       `build-signed.ps1 -UseWinJS` 先校验官方包（失败即停），再生成依赖、自检清单依赖唯一且一致，打包签名后
       复制官方包到 `dist\<平台>\deps\` 并复核 SHA256；未启用（且 `project.json` 的 `useWinJS=false`）时清单不得含
       `PackageDependency`、清理旧 `deps\`，若页面仍引用 `//Microsoft.WinJS.*` 则警告；若残留 `src\WinJS` 且被
       `/WinJS/` 引用会报错要求迁移，未被引用则自动清理；包内自检禁止出现 `WinJS/js/base.js`。
       `project.json` 默认 `platform=win10`、`version=1.2.9.0`、`useWinJS=false`；`-UseWinJS` 回写 true，
-      `-UseWinJS:$false` 回写 false，不传沿用现有值。GUI 勾选框/提示同步该方案。
+      `-UseWinJS:$false` 回写 false，不传沿用现有值。GUI 勾选框/提示同步该方案
+      （win10 时勾选框禁用并强制 false，见 #31）。
     - **目标机安装**：`install.ps1` 自包含（不依赖 `winjs.ps1`），从 appx 内 `AppxManifest.xml` 解析
       `PackageDependency`：`Get-AppxPackage` 查已装版本，已满足直接跳过；缺失/过旧则在 `-DepsDir`（默认脚本旁
       `deps\`）与 appx 所在目录 `deps\` 中找同名且版本 >= `MinVersion` 的 `.appx`，`Add-AppxPackage -Path`
@@ -754,18 +781,58 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
         安装成功（Status=Ok、SignatureKind=Developer），均打印“未声明框架依赖（无 PackageDependency），跳过 WinJS
         框架包检查”，启动后 WWAHost 存活、boot-log 仅写 devconsole 就绪行（不出现 WinJS 行），四平台截图
         `dist\screenshot-<平台>-1.2.9.0-default.png`。
-      - **启用 WinJS（`-Platform <平台> -UseWinJS -Version 1.2.9.0`）**：四平台全部构建 exit 0，清单声明对应
-        `PackageDependency`（win10 含 `Publisher`），交付目录 `deps\` 携带对应官方包并复核 SHA256；四平台安装启动
-        成功，运行时页面通过 `//Microsoft.WinJS.*/js/base.js` 实际加载框架，应用内运行环境表显示
-        “WinJS 框架 已加载：WinJS.Promise.as 可用”，截图 `dist\screenshot-<平台>-1.2.9.0-winjs.png`。
+      - **启用 WinJS（`-Platform <平台> -UseWinJS -Version 1.2.9.0`）**：win81 / win8 / win8rp 三平台
+        构建全部 exit 0，清单声明对应 `PackageDependency`，交付目录 `deps\` 携带对应官方包并复核 SHA256；
+        安装启动成功，运行时页面通过 `//Microsoft.WinJS.*/js/base.js` 实际加载框架，应用内运行环境表显示
+        “WinJS 框架 已加载：WinJS.Promise.as 可用”（8.x 平台截图 `dist\screenshot-<平台>-1.2.9.0-winjs.png`；
+        win10 的同名旧截图对应初版错误方案，已随 #31 更正作废）。
         **win81 自动安装分支实测**：先卸载本机 `Microsoft.WinJS.2.0`，执行 `dist\win81\install.ps1` 时脚本从
-        `deps\` 安装 `Microsoft.WinJS.2.0 1.0.9600.17018` 后再安装应用并启动成功；win10 补 `Publisher` 后重建清单
-        并安装启动成功（依赖已满足分支）；win8 / win8rp 的 WinJS 变体同样安装启动成功（本机已预装
-        `Microsoft.WinJS.1.0 1.0.9200.20789` / `1.0.8377.0`，走“已满足”分支）。
-      - **边界**：win10/win8/win8rp 的“目标机缺失/过旧 → install.ps1 从 deps\ 自动安装”分支未逐平台实测
+        `deps\` 安装 `Microsoft.WinJS.2.0 1.0.9600.17018` 后再安装应用并启动成功；win8 / win8rp 的 WinJS 变体
+        同样安装启动成功（本机已预装 `Microsoft.WinJS.1.0 1.0.9200.20789` / `1.0.8377.0`，走“已满足”分支）。
+        （初版曾给 win10 也声明 `Microsoft.WinJS.1.0` 并在本机装包测试——该做法基于错误假设，
+        已按 #31 更正：win10 拒绝 `-UseWinJS`。）
+      - **边界**：win8/win8rp 的“目标机缺失/过旧 → install.ps1 从 deps\ 自动安装”分支未逐平台实测
         （仅 win81 实测；三枚官方包在本机 `tools\get-winjs.ps1` 均显示 Valid 且已安装）；无真 Windows 8.0 RTM /
         Win8RP 机器，真 8.0/8RP 上的框架包安装与 WinJS 页面加载待用户回传；无真 pwsh 7 环境。
         `tools\*.ps1` AST 语法检查、BOM 全量检查、`check-80compat.ps1`、`gui.ps1 -SelfTest` 均通过。
+31. **1.2.9.0 更正与新增：UWP 没有 WinJS 运行库（win10 拒绝框架依赖）+ 签名公开时间戳副署（2026-12-23）**
+    - **UWP 无 WinJS 运行库（业务事实更正）**：WinJS 1.0 / 2.0 官方框架包是 Windows 8 / 8.1 商店应用
+      时代的框架；Windows 10/11 UWP **不存在** WinJS 运行库/框架包，UWP 清单声明 `Microsoft.WinJS`
+      依赖是错误方案（1.2.9.0 初版曾给 win10 声明 `Microsoft.WinJS.1.0` 并在本机装包“成功”——
+      那只是本机恰好装有该 8.x 框架包的兼容宿主行为，不代表 UWP 事实）。据此更正：
+      - `tools\platforms.ps1`：win10 档案移除 `WinJSPackage`，新增 `SupportsWinJS=false` 与
+        `WinJSUnsupportedReason`；win81/win8/win8rp 显式 `SupportsWinJS=true`；新增
+        `Get-NovsWinJSPlatforms`；`Get-NovsWinJSPackageInfo` 对 win10 报错。
+      - `new-manifest.ps1 -Platform win10 -UseWinJS` → 明确报错（写清单前拒绝）；8.x 的依赖只写
+        `Name` + `MinVersion`（不再有 win10 `Publisher` 分支）。
+      - `build-signed.ps1`：win10 + `useWinJS=true`（含从 WinJS 平台切回时的残留）在写 `project.json`
+        之前报错，提示传 `-UseWinJS:$false` 归位；8.x 的清单/包内依赖校验同步简化。
+      - `get-winjs.ps1`：默认只校验 win81/win8/win8rp；`-Platform win10` 明确报错。
+      - `gui.ps1`：平台选 win10 时“使用 WinJS 框架依赖”勾选框禁用并强制 false，平台提示注明
+        “UWP 没有 WinJS 运行库”。
+      - `import_vs.ps1`：按 VS 工程根命名空间区分提示——UWP 工程保留/建议本地 WinJS JS 库
+        （UWP 无框架包），8.x 工程维持框架引用迁移提示；UWP 清单含 `Microsoft.WinJS` 依赖时警告删除。
+      - UWP 应用确实要用 WinJS 的唯一方式：**随应用本地打包 WinJS JS 库**（如 WinJS 4.x 开源版），
+        清单不声明任何 WinJS 依赖。
+    - **签名公开时间戳副署（新增）**：`tools\arch.ps1` 新增 `Get-NovsDefaultTimestampServer` /
+      `Resolve-NovsTimestampSetting` / `Get-NovsSigntoolSignArguments` / `Invoke-NovsSigntoolSign`；
+      `sign.ps1` / `build-signed.ps1` / `gui.ps1` / `deploy-remote.ps1` 新增 `-Timestamp`（默认公开服务器
+      `http://timestamp.digicert.com`）与 `-TimestampServer <url>`（自定义并启用）：
+      - 实现为 signtool `/tr <url> /td sha256`（RFC 3161）；失败自动回退兼容 `/t <url>` 重试一次；
+        两种都失败时明确报错（含两次退出码与输出），不静默产出无时间戳包。
+      - 不传时间戳参数时保持裸签名、不联网（与旧行为一致）。
+      - GUI 新增“签名加时间戳（RFC 3161）”勾选框 + 时间戳服务器输入框（默认
+        `http://timestamp.digicert.com`），④ 打包与 ⑤ 签名并安装都会透传。
+      - **实测（本机 Server 2022，PowerShell 5.1）**：
+        `build-signed.ps1 -Platform win8 -UseWinJS -Timestamp` → exit 0，
+        `Get-AuthenticodeSignature` 显示 `TimeStamperCertificate=CN=DigiCert SHA256 RSA4096 Timestamp
+        Responder 2026 1`、Status=Valid；
+        `build-signed.ps1 -Platform win10 -UseWinJS:$false -Timestamp` → exit 0，时间戳证书同样非空；
+        `-TimestampServer http://127.0.0.1:9/ts`（不可达）→ RFC 3161 与兼容 `/t` 均报
+        "timestamp server either could not be reached"，脚本明确报错退出（exit 1），副本包保持原签名不被破坏。
+      - **边界**：真实部署环境若走代理/防火墙，需放行到时间戳服务器的 80/443；`/t` 回退仅在
+        RFC 3161 失败后触发（本机 digicert 两种模式均直接成功，回退路径经失败注入验证到
+        “两次都失败报错”为止，未实测“RFC3161 失败但 /t 成功”的服务器组合）。
 
 ## 11. 边界与不适用场景
 
@@ -779,8 +846,12 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
 * JS UWP 的代码在 appx 里**明文可见**（本来就是 zip 里的源文件），需要保密请自行压缩混淆
   （如 uglifyjs）后再打包——这反过来正是“无编译、改完即跑”的原因。
 * 应用使用 WinJS 时，本工具链只认可 `tools\platforms.ps1` 登记的三枚随仓库官方框架包（固定文件名/版本/
-  SHA256，不联网下载、不伪造替代包）；需要其他 WinJS 版本时必须自行提供对应微软官方签名包并同步更新
+  SHA256，不联网下载、不伪造替代包；**仅适用于 win81 / win8 / win8rp**——win10 UWP 没有 WinJS
+  运行库，不在框架包支持范围）；需要其他 WinJS 版本时必须自行提供对应微软官方签名包并同步更新
   平台档案与清单，且目标机需能安装该框架包（Win8.0 RTM / Win8RP 真机上的框架安装结果仍待确认）。
+* 签名时间戳副署需要访问公开时间戳服务器（默认 `http://timestamp.digicert.com`）——断网或
+  服务器不可达时启用 `-Timestamp` 的构建会明确报错（不静默降级）；离线构建不传时间戳参数即可。
+  时间戳能保证证书过期/吊销后已分发包的签名仍可验证，正式分发建议开启。
 
 ## 12. 环境恢复 / 清理
 

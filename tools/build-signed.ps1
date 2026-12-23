@@ -4,11 +4,14 @@
   回写 project.json → 清理残留生成物 → 共用页 default.html 自检 →
   new-manifest.ps1 生成带末尾平台标记的清单 → 全部 js/html/css 补 UTF-8 BOM →
   清单校验 → 8.x 目标运行 check-80compat.ps1 → 纯 PowerShell pack.ps1（classic，不用 makeappx）→
-  signtool 签名（按宿主架构自动选 x64 / x86）→ 包内逐项自检（清单/平台标记/版本/BOM/无 PRI 等）→
+  signtool 签名（按宿主架构自动选 x64 / x86；可选公开时间戳服务器副署 RFC 3161 → 兼容 /t 回退）→
+  包内逐项自检（清单/平台标记/版本/BOM/无 PRI 等）→
   产出 dist\<平台>\（含 appx、dev.cer、install.ps1、dump-logs.ps1、带平台标记的 测试指引.txt）。
 
   Windows 8.0 / Win8RP 不再有单独构建流程：它们只是 -Platform 的两个取值，
   与 win81 / win10 共用同一套打包、签名、自检与交付目录约定。
+  Windows 10/11 UWP 没有 WinJS 运行库：win10 不能使用 -UseWinJS（会明确报错）；
+  WinJS 框架包依赖方案仅适用于 win81 / win8 / win8rp。
 .DESCRIPTION
   8.x 目标（win81 / win8 / win8rp）必须无 resources.pri——8.0 接受无 PRI 包（实测），
   而 makepri 28000 生成的 10.0 版 PRI 会被 8.0 拒绝（0x80073B1F“未找到 ResourceMap”，实测）。
@@ -17,16 +20,22 @@
   powershell -File tools\build-signed.ps1 -Platform win10
   powershell -File tools\build-signed.ps1 -Platform win8 -Version 1.2.9.0
   powershell -File tools\build-signed.ps1 -Platform win8rp -UseWinJS
-  # -UseWinJS：应用真的使用 WinJS 时声明框架包依赖 → 校验 tools\WinJS\ 官方包（身份/版本/SHA256/签名）
-  #            → 随交付目录复制到 dist\<平台>\deps\（install.ps1 在目标机缺失/过旧时先安装）
+  powershell -File tools\build-signed.ps1 -Platform win10 -Timestamp
+  # -UseWinJS：应用真的使用 WinJS 时声明框架包依赖（仅 win81/win8/win8rp）→ 校验 tools\WinJS\ 官方包
+  #            （身份/版本/SHA256/签名）→ 随交付目录复制到 dist\<平台>\deps\（install.ps1 在目标机缺失/过旧时先安装）
+  # -Timestamp：签名时用默认公开服务器（http://timestamp.digicert.com）副署 RFC 3161 时间戳；
+  #             -TimestampServer <url> 可指定服务器（隐含启用）；不传则保持裸签名、不联网。
  #>
 param(
   # 不传则用 tools\project.json 的 platform；可选 win10 | win81 | win8 | win8rp
   [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
   # 不传则用 tools\project.json 的 version（GUI/命令行共用同一版本号，避免清单与文件名不一致）
   [string]$Version,
-  # 应用真的使用 WinJS 时才声明框架包依赖（同时回写 project.json 的 useWinJS）
-  [switch]$UseWinJS
+  # 应用真的使用 WinJS 时才声明框架包依赖（同时回写 project.json 的 useWinJS；仅 win81/win8/win8rp，win10 会报错）
+  [switch]$UseWinJS,
+  # 签名时通过公开时间戳服务器副署时间戳（不传则裸签名；显式传 -TimestampServer 也会启用）
+  [string]$TimestampServer = '',
+  [switch]$Timestamp
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,6 +55,7 @@ if (-not $Platform) {
 if (-not $Platforms.Contains($Platform)) {
   throw ("Platform 不合法：'{0}'（可选：{1}）" -f $Platform, (@($Platforms.Keys) -join ', '))
 }
+$pf = $Platforms[$Platform]
 if (-not $Version) {
   if ($pj -and $pj.version) { $Version = [string]$pj.version } else { $Version = '1.0.0.0' }
 }
@@ -63,13 +73,24 @@ $pj.version = $Version
 if ($PSBoundParameters.ContainsKey('UseWinJS')) {
   $pj | Add-Member -NotePropertyName useWinJS -NotePropertyValue ([bool]$UseWinJS) -Force
 }
-$pj | ConvertTo-Json | Set-Content $pjFile -Encoding UTF8
 $useWinjsWanted = $false
 if ($pj.useWinJS) { $useWinjsWanted = [bool]$pj.useWinJS }
 
-$pf = $Platforms[$Platform]
+# ---- 0a) 平台/WinJS 校验（写 project.json 之前）：win10 UWP 没有 WinJS 运行库，拒绝框架依赖 ----
+if ($useWinjsWanted -and (-not [bool]$pf.SupportsWinJS -or -not $pf.WinJSPackage)) {
+  $why = '该平台不支持 WinJS 框架包依赖'
+  if ($pf.WinJSUnsupportedReason) { $why = [string]$pf.WinJSUnsupportedReason }
+  throw ("平台 {0} 不能启用 WinJS 框架依赖：{1}。`n  若从 WinJS 平台切回 win10，请传 -UseWinJS:`$false（或先把 project.json 的 useWinJS 改为 false）；`n  win10/UWP 若确实要用 WinJS，请把 WinJS JS 库随应用本地打包（不能声明 PackageDependency）。" -f $Platform, $why)
+}
+$pj | ConvertTo-Json | Set-Content $pjFile -Encoding UTF8
+
+# ---- 0b) 时间戳参数解析（早失败）：不传则裸签名；-Timestamp 用默认公开服务器；-TimestampServer 指定并启用 ----
+$serverSpecified = $PSBoundParameters.ContainsKey('TimestampServer')
+$timestampUrl = Resolve-NovsTimestampSetting -Timestamp:$Timestamp -TimestampServer $TimestampServer -ServerSpecified:$serverSpecified
+
 Write-Host ("宿主架构：{0}（打包：纯 PowerShell pack.ps1，不用 makeappx；签名：signtool {0} 版）" -f $hostArch)
 Write-Host ("目标平台：{0}（{1}）  版本：{2}" -f $Platform, $pf.Label, $Version)
+Write-Host ("时间戳：{0}" -f $(if ($timestampUrl) { ('{0}（RFC 3161，失败回退兼容 /t）' -f $timestampUrl) } else { '未启用（如需公开时间戳副署传 -Timestamp 或 -TimestampServer <url>）' }))
 
 # ---- 0b) WinJS 官方包校验（仅应用真的使用 WinJS 时）：早失败，避免产出缺依赖的包 ----
 $winjsMeta = $null
@@ -106,7 +127,12 @@ if (Test-Path $staleWinJS) {
   Write-Host '  清理旧版内置拷贝残留：src\WinJS（新方案改为随交付携带官方框架包）'
 }
 if (-not $useWinjsWanted -and $htmlNowCheck -match '//Microsoft\.WinJS\.') {
-  Write-Warning '页面引用了 WinJS 框架 URI（//Microsoft.WinJS...），但 project.json 的 useWinJS=false（且未传 -UseWinJS）：清单不会声明框架依赖，注册/安装会找不到 WinJS。'
+  if ([bool]$pf.SupportsWinJS) {
+    Write-Warning '页面引用了 WinJS 框架 URI（//Microsoft.WinJS...），但 project.json 的 useWinJS=false（且未传 -UseWinJS）：清单不会声明框架依赖，注册/安装会找不到 WinJS。'
+  }
+  else {
+    Write-Warning '页面引用了 WinJS 框架 URI（//Microsoft.WinJS...），但当前 win10（UWP）没有 WinJS 运行库，清单不能声明 WinJS 框架包依赖；UWP 应用若确实要用 WinJS，请把 WinJS JS 库随应用本地打包。'
+  }
 }
 if ($useWinjsWanted) {
   # 仅提示不拦截：可能由外部脚本动态加载，但常规用法应在页面外链框架 URI（//包名/js/base.js）。
@@ -211,17 +237,20 @@ if ($missingAssets.Count -gt 0) {
 }
 
 # ---- 5b) 校验清单里的 WinJS 依赖：启用时必须有且仅有对应平台的官方包依赖（MinVersion 来自平台档案）----
+# （WinJS 依赖仅 win81/win8/win8rp；win10 UWP 没有 WinJS 运行库，已在第 0a 步拒绝）
 $depNodes = @($m.SelectNodes('//*[local-name()="PackageDependency"]'))
 if ($useWinjsWanted) {
-  # win10 的 UAP 清单 PackageDependency 必填 Publisher（缺失会在部署时报 0xC00CE020）
   $winDeps = @($depNodes | Where-Object {
-    $_.Name -eq $winjsMeta.Name -and $_.MinVersion -eq $winjsMeta.Version -and
-    ($Platform -ne 'win10' -or $_.Publisher -eq $winjsMeta.Publisher)
+    $_.Name -eq $winjsMeta.Name -and $_.MinVersion -eq $winjsMeta.Version
   })
   if ($winDeps.Count -ne 1) {
-    throw ("清单 WinJS 依赖不符：应为 {0} MinVersion={1}{2}（实际依赖：{3}）" -f $winjsMeta.Name, $winjsMeta.Version, $(if ($Platform -eq 'win10') { ' Publisher=' + $winjsMeta.Publisher } else { '' }), $(if ($depNodes.Count) { (@($depNodes | ForEach-Object { $_.Name + ' ' + $_.MinVersion + $(if ($_.Publisher) { ' Publisher=' + $_.Publisher } else { '' }) }) -join ', ') } else { '无' }))
+    $actual = '无'
+    if ($depNodes.Count) {
+      $actual = (@($depNodes | ForEach-Object { $_.Name + ' ' + $_.MinVersion }) -join ', ')
+    }
+    throw ("清单 WinJS 依赖不符：应为 {0} MinVersion={1}（实际依赖：{2}）" -f $winjsMeta.Name, $winjsMeta.Version, $actual)
   }
-  Write-Host ("  清单 WinJS 依赖 OK：{0} >= {1}{2}（随包携带官方包 {3}）" -f $winjsMeta.Name, $winjsMeta.Version, $(if ($Platform -eq 'win10') { ' Publisher=Microsoft Corporation' } else { '' }), $winjsMeta.File)
+  Write-Host ("  清单 WinJS 依赖 OK：{0} >= {1}（随包携带官方包 {2}）" -f $winjsMeta.Name, $winjsMeta.Version, $winjsMeta.File)
 }
 else {
   $winDeps = @($depNodes | Where-Object { $_.Name -like 'Microsoft.WinJS*' })
@@ -252,8 +281,10 @@ if (-not (Test-Path $appx)) { throw 'pack.ps1 未产出包文件' }
 $signtool = Find-NovsSigntool -Root $root -Arch $hostArch
 if (-not $signtool) { throw ("未找到 {0} 架构的 signtool（tools\signtool\{0}\signtool.exe）；可运行 tools\sign.ps1 -FetchSigntool 获取双架构工具" -f $hostArch) }
 Write-Host ("签名工具：{0}" -f $signtool)
-& $signtool sign /fd SHA256 /f (Join-Path $root 'tools\cert\dev.pfx') /p novs $appx 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
-if ($LASTEXITCODE -ne 0) { throw ("signtool 失败，退出码 {0}" -f $LASTEXITCODE) }
+$signResult = Invoke-NovsSigntoolSign -SigntoolPath $signtool -PfxPath (Join-Path $root 'tools\cert\dev.pfx') -PackagePath $appx -Password 'novs' -TimestampServer $timestampUrl
+if ($signResult.TimestampMode -ne 'None') {
+  Write-Host ("  已附加时间戳（{0}）：{1}" -f $signResult.TimestampMode, $timestampUrl)
+}
 
 # ---- 9) 包内逐项自检：清单/平台标记/版本/关键文件/BOM/无 PRI/共用页约束 ----
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -297,11 +328,10 @@ try {
   $pkgDepNodes = @($pm.SelectNodes('//*[local-name()="PackageDependency"]'))
   if ($useWinjsWanted) {
     $pkgWinDeps = @($pkgDepNodes | Where-Object {
-      $_.Name -eq $winjsMeta.Name -and $_.MinVersion -eq $winjsMeta.Version -and
-      ($Platform -ne 'win10' -or $_.Publisher -eq $winjsMeta.Publisher)
+      $_.Name -eq $winjsMeta.Name -and $_.MinVersion -eq $winjsMeta.Version
     })
     if ($pkgWinDeps.Count -ne 1) {
-      throw ("包内清单缺少 {0} MinVersion={1}{2} 的 PackageDependency" -f $winjsMeta.Name, $winjsMeta.Version, $(if ($Platform -eq 'win10') { ' Publisher=' + $winjsMeta.Publisher } else { '' }))
+      throw ("包内清单缺少 {0} MinVersion={1} 的 PackageDependency" -f $winjsMeta.Name, $winjsMeta.Version)
     }
   }
   else {
@@ -373,8 +403,12 @@ $compatLine = if ($pf.CompatCheck) { '已运行通过 tools\check-80compat.ps1�
 $winjsLine = if ($useWinjsWanted) { Get-NovsWinJSDependencyLine -Platform $Platform -Declared } else { Get-NovsWinJSDependencyLine -Platform $Platform }
 if ($useWinjsWanted) {
   $depsLine = ("  deps\{0}`r`n      官方 WinJS 框架包 {1} {2}（Microsoft 签名 / neutral / Framework=true；SHA256 {3}）`r`n      install.ps1 在目标机未安装或版本过旧时先自动安装该包，再安装应用" -f $winjsMeta.File, $winjsMeta.Name, $winjsMeta.Version, $winjsMeta.Sha256)
-} else {
+}
+elseif ([bool]$pf.SupportsWinJS) {
   $depsLine = "  （本次未声明 WinJS 依赖，不含 deps\ 目录；勾选/传 -UseWinJS 时官方框架包会随 dist\<平台>\deps\ 携带）"
+}
+else {
+  $depsLine = "  （本次未声明 WinJS 依赖，不含 deps\ 目录；Windows 10/11 UWP 没有 WinJS 运行库，不支持 WinJS 框架包依赖）"
 }
 $guide = $guide.Replace('__PLATFORM__', $Platform)
 $guide = $guide.Replace('__LABEL__', $pf.Label)

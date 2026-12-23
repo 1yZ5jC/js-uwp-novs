@@ -4,10 +4,11 @@
   旧版“把 WinJS 库提取到 src\WinJS 做内置拷贝”的方案已废弃：现在应用真正使用 WinJS 时，
   由清单声明 PackageDependency，构建校验并携带官方框架包（dist\<平台>\deps\），安装脚本按需先装。
 .DESCRIPTION
-  每个目标平台的官方包元数据（名称/版本/文件名/SHA256）定义在 tools\platforms.ps1 的 WinJSPackage：
-    win10 / win8 → Microsoft.WinJS.1.0   1.0.9200.20789
-    win81        → Microsoft.WinJS.2.0   1.0.9600.17018
-    win8rp       → Microsoft.WinJS.1.0.RC 1.0.8377.0
+  业务边界：Windows 10/11 UWP 没有 WinJS 运行库，本脚本不处理 win10——
+  WinJS 官方框架包仅适用于 win81 / win8 / win8rp（元数据定义在 tools\platforms.ps1 的 WinJSPackage）：
+    win8         → Microsoft.WinJS.1.0     1.0.9200.20789
+    win81        → Microsoft.WinJS.2.0     1.0.9600.17018
+    win8rp       → Microsoft.WinJS.1.0.RC  1.0.8377.0
   本脚本逐个验证：文件存在、SHA256 与平台档案一致、AppxManifest 的 Name/Version/Neutral/Framework、
   Microsoft 发布者、AppxSignature.p7x，以及（系统支持时）Authenticode 有效签名。
 .EXAMPLE
@@ -16,8 +17,9 @@
   powershell -File tools\get-winjs.ps1 -Install     # 把缺失/过旧的官方包装到本机（loose register 用）
  #>
 param(
+  # 不传则校验全部支持 WinJS 的平台（win81/win8/win8rp；win10 UWP 没有 WinJS 运行库，不支持）
   [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
-  # 把所选平台（不传=全部平台）缺失/过旧的官方框架包安装到本机（Add-AppxPackage；可能需管理员）
+  # 把所选平台（不传=全部支持平台）缺失/过旧的官方框架包安装到本机（Add-AppxPackage；可能需管理员）
   [switch]$Install
 )
 
@@ -36,7 +38,18 @@ if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
 . (Join-Path $PSScriptRoot 'winjs.ps1')
 
 $pkgDir = Join-Path $PSScriptRoot 'WinJS'
-$targets = if ($Platform) { @($Platform) } else { @($Platforms.Keys) }
+if ($Platform) {
+  if (-not $Platforms.Contains($Platform)) {
+    throw ("未知平台：{0}（可选：{1}）" -f $Platform, (@($Platforms.Keys) -join ', '))
+  }
+  if (-not [bool]$Platforms[$Platform].SupportsWinJS) {
+    throw ("平台 {0} 不支持 WinJS 框架包依赖：{1}" -f $Platform, $(if ($Platforms[$Platform].WinJSUnsupportedReason) { $Platforms[$Platform].WinJSUnsupportedReason } else { '该平台没有 WinJS 运行库' }))
+  }
+  $targets = @($Platform)
+}
+else {
+  $targets = @(Get-NovsWinJSPlatforms)
+}
 $seen = @{}
 $any = $false
 $line = '=' * 78
@@ -92,6 +105,7 @@ if (-not $Install) {
   Write-Host '说明：'
   Write-Host '  * 构建分发：tools\build-signed.ps1 -Platform <平台> -UseWinJS 会再次校验官方包，'
   Write-Host '    把对应官方 .appx 复制到 dist\<平台>\deps\；目标机 install.ps1 会在缺失/过旧时先装。'
+  Write-Host '    （-UseWinJS 仅适用于 win81 / win8 / win8rp；win10 UWP 没有 WinJS 运行库，构建会直接报错。）'
   Write-Host '  * 本机开发：loose register 需本机已有对应框架包；可运行本脚本加 -Install 安装缺失/过旧项。'
   Write-Host '  * 应用页面用框架引用，例如：<script src="//Microsoft.WinJS.1.0/js/base.js"></script>'
   Write-Host '    （win81 为 //Microsoft.WinJS.2.0/...；win8rp 为 //Microsoft.WinJS.1.0.RC/...）；不要再用 src\WinJS 内置拷贝。'

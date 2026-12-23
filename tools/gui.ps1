@@ -42,11 +42,12 @@ $proj = Read-Project
 [xml]$xamlDoc = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="JS UWP · 无 VS 工具链控制台" Height="640" Width="860"
+        Title="JS UWP · 无 VS 工具链控制台" Height="680" Width="860"
         WindowStartupLocation="CenterScreen" Background="#1B202B"
         FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True">
   <Grid Margin="14">
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -84,10 +85,19 @@ $proj = Read-Project
       <TextBox x:Name="TxtDisplayName" Grid.Row="1" Grid.Column="3" Height="26" Margin="0,2,0,2"/>
     </Grid>
 
-    <WrapPanel Grid.Row="2" Margin="0,10,0,0">
-      <CheckBox x:Name="ChkWinJS" Content="使用 WinJS 框架依赖" Margin="0,8,14,4"
+    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,10,0,0">
+      <CheckBox x:Name="ChkWinJS" Content="使用 WinJS 框架依赖" Margin="0,0,14,0"
                 VerticalAlignment="Center" Foreground="#9FB0D0"
-                ToolTip="勾选后清单声明对应平台官方 WinJS 框架依赖；构建会校验 tools\WinJS\ 官方包并复制到 dist\&lt;平台&gt;\deps\，install.ps1 在目标机缺失/过旧时先装"/>
+                ToolTip="勾选后清单声明对应平台官方 WinJS 框架依赖（仅 win81/win8/win8rp）；构建会校验 tools\WinJS\ 官方包并复制到 dist\&lt;平台&gt;\deps\，install.ps1 在目标机缺失/过旧时先装。Windows 10/11 UWP 没有 WinJS 运行库，选 win10 时本项禁用"/>
+      <CheckBox x:Name="ChkTimestamp" Content="签名加时间戳（RFC 3161）" Margin="0,0,8,0"
+                VerticalAlignment="Center" Foreground="#9FB0D0"
+                ToolTip="签名时通过公开时间戳服务器副署 RFC 3161 时间戳（失败自动回退兼容 /t）；需要联网，断网/服务器不可达会明确报错。不勾选则保持裸签名"/>
+      <TextBlock Text="时间戳服务器：" Foreground="#9FB0D0" VerticalAlignment="Center"/>
+      <TextBox x:Name="TxtTimestampServer" Width="250" Height="26" Margin="4,0,0,0"
+               VerticalAlignment="Center" ToolTip="公开 RFC 3161 时间戳服务器 URL（http/https）"/>
+    </StackPanel>
+
+    <WrapPanel Grid.Row="3" Margin="0,10,0,0">
       <Button x:Name="BtnManifest"  Content="① 生成清单"   Width="120" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnIcons"     Content="② 生成图标"   Width="120" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnRegister"  Content="③ 注册并启动" Width="120" Height="30" Margin="0,0,8,4"/>
@@ -98,12 +108,12 @@ $proj = Read-Project
       <Button x:Name="BtnCompat"    Content="8.x 兼容检查" Width="110" Height="30"/>
     </WrapPanel>
 
-    <TextBox x:Name="TxtLog" Grid.Row="3" Margin="0,10,0,0" Background="#0D1017" Foreground="#D7DEEA"
+    <TextBox x:Name="TxtLog" Grid.Row="4" Margin="0,10,0,0" Background="#0D1017" Foreground="#D7DEEA"
              FontFamily="Consolas" FontSize="12" IsReadOnly="True"
              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
 
-    <TextBlock Grid.Row="4" Foreground="#6D7A94" Margin="0,6,0,0" TextWrapping="Wrap"
-               Text="清单与图标都是生成物：改参数 → ①② 重新生成 → ③ 日常跑 → ④⑤ 打包分发（全平台统一输出到 dist\&lt;平台&gt;\，WinJS 依赖包随 dist\&lt;平台&gt;\deps\ 携带）。平台差异见 README 第 9 节。"/>
+    <TextBlock Grid.Row="5" Foreground="#6D7A94" Margin="0,6,0,0" TextWrapping="Wrap"
+               Text="清单与图标都是生成物：改参数 → ①② 重新生成 → ③ 日常跑 → ④⑤ 打包分发（全平台统一输出到 dist\&lt;平台&gt;\；8.x 平台勾选 WinJS 时官方框架包随 deps\ 携带；win10 UWP 没有 WinJS 运行库）。平台差异见 README 第 9 节。"/>
   </Grid>
 </Window>
 "@
@@ -113,6 +123,8 @@ $win = [System.Windows.Markup.XamlReader]::Load($reader)
 
 $CmbPlatform    = $win.FindName('CmbPlatform')
 $ChkWinJS       = $win.FindName('ChkWinJS')
+$ChkTimestamp   = $win.FindName('ChkTimestamp')
+$TxtTimestampServer = $win.FindName('TxtTimestampServer')
 $TxtAssets      = $win.FindName('TxtAssets')
 $TxtName        = $win.FindName('TxtName')
 $TxtPublisher   = $win.FindName('TxtPublisher')
@@ -134,27 +146,66 @@ $sync.Log  = [System.Collections.ArrayList]::Synchronized((New-Object System.Col
 $sync.Jobs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
 
 function Sync-FromUi {
+  $selPlatform = [string]$CmbPlatform.SelectedValue
+  $useWinjsValue = [bool]$ChkWinJS.IsChecked
+  # 业务边界：win10 UWP 没有 WinJS 运行库——不支持 WinJS 框架依赖，勾选框已禁用，这里再兜底强制 false
+  if ($selPlatform -and $Platforms.Contains($selPlatform) -and -not [bool]$Platforms[$selPlatform].SupportsWinJS) {
+    $useWinjsValue = $false
+  }
   $p = [pscustomobject]@{
-    platform = [string]$CmbPlatform.SelectedValue
+    platform = $selPlatform
     name = $TxtName.Text.Trim()
     publisher = $TxtPublisher.Text.Trim()
     version = $TxtVersion.Text.Trim()
     displayName = $TxtDisplayName.Text.Trim()
     publisherDisplayName = 'Local Developer'
     bg = '#1f2430'
-    useWinJS = [bool]$ChkWinJS.IsChecked
+    useWinJS = $useWinjsValue
   }
   Save-Project $p
   return $p
+}
+
+function Update-WinJSOptionState {
+  # 按平台启用/禁用 WinJS 勾选框：win10 UWP 没有 WinJS 运行库 → 禁用并清空勾选
+  $p = [string]$CmbPlatform.SelectedValue
+  $supported = $false
+  if ($p -and $Platforms.Contains($p)) { $supported = [bool]$Platforms[$p].SupportsWinJS }
+  $ChkWinJS.IsEnabled = $supported
+  if (-not $supported) { $ChkWinJS.IsChecked = $false }
 }
 
 function Update-AssetHint {
   $p = [string]$CmbPlatform.SelectedValue
   $t = '清单引用：' + ($Platforms[$p].Assets -join '，')
   if ($Platforms[$p].Note) { $t += "`n说明：" + $Platforms[$p].Note }
-  $w = $Platforms[$p].WinJSPackage
-  $t += ("`nWinJS 官方包：{0} {1}（勾选依赖时随 dist\{2}\deps\ 携带，install.ps1 按需先装）" -f $w.Name, $w.Version, $p)
+  if ([bool]$Platforms[$p].SupportsWinJS) {
+    $w = $Platforms[$p].WinJSPackage
+    $t += ("`nWinJS 官方包：{0} {1}（勾选依赖时随 dist\{2}\deps\ 携带，install.ps1 按需先装）" -f $w.Name, $w.Version, $p)
+  }
+  else {
+    $t += "`nWinJS：UWP 没有 WinJS 运行库，不支持 WinJS 框架依赖（WinJS 1.0/2.0 框架包仅适用于 win81/win8/win8rp）"
+  }
   $TxtAssets.Text = $t
+}
+
+function Get-TimestampArgs {
+  # 读取时间戳选项：返回要透传给 build-signed.ps1 / sign.ps1 的参数哈希（未勾选返回空哈希）
+  $h = @{}
+  if ($ChkTimestamp.IsChecked -eq $true) {
+    $url = $TxtTimestampServer.Text.Trim()
+    if (-not $url) {
+      $null = $sync.Log.Add('已勾选“签名加时间戳”，但时间戳服务器地址为空——请填写 URL 或取消勾选')
+      return $h
+    }
+    if ($url -notmatch '^https?://') {
+      $null = $sync.Log.Add('时间戳服务器地址须以 http:// 或 https:// 开头：' + $url)
+      return $h
+    }
+    $h.Timestamp = $true
+    $h.TimestampServer = $url
+  }
+  return $h
 }
 
 function Invoke-Tool([string]$title, [string]$script, [hashtable]$argsH) {
@@ -183,7 +234,7 @@ function Invoke-Tool([string]$title, [string]$script, [hashtable]$argsH) {
   $null = $sync.Jobs.Add(@{ Ps = $ps; Rs = $rs })
 }
 
-$CmbPlatform.Add_SelectionChanged({ Update-AssetHint })
+$CmbPlatform.Add_SelectionChanged({ Update-AssetHint; Update-WinJSOptionState })
 
 $BtnManifest.Add_Click({
     try { $null = Sync-FromUi } catch { $null = $sync.Log.Add('参数有误：' + $_.Exception.Message); return }
@@ -199,12 +250,18 @@ $BtnRegister.Add_Click({
 $BtnPack.Add_Click({
     $p = Sync-FromUi
     # 所有平台统一走 build-signed.ps1（纯 PowerShell pack.ps1 classic + signtool 签名 + 包内自检），输出 dist\<平台>\
-    Invoke-Tool '打包 .appx（全平台统一：纯 PowerShell 打包 + 签名 + 自校验）' (Join-Path $root 'build-signed.ps1') @{ Platform = $p.platform }
+    $argsH = @{ Platform = $p.platform }
+    $tsArgs = Get-TimestampArgs
+    foreach ($k in @($tsArgs.Keys)) { $argsH[$k] = $tsArgs[$k] }
+    Invoke-Tool '打包 .appx（全平台统一：纯 PowerShell 打包 + 签名 + 自校验）' (Join-Path $root 'build-signed.ps1') $argsH
   })
 $BtnSign.Add_Click({
     $p = Sync-FromUi
     $outDir = Join-Path $root ("dist\" + $p.platform)
-    Invoke-Tool '签名并安装（证书 + TrustedPeople）' (Join-Path $root 'sign.ps1') @{ Trust = $true; Install = $true; Out = $outDir }
+    $argsH = @{ Trust = $true; Install = $true; Out = $outDir }
+    $tsArgs = Get-TimestampArgs
+    foreach ($k in @($tsArgs.Keys)) { $argsH[$k] = $tsArgs[$k] }
+    Invoke-Tool '签名并安装（证书 + TrustedPeople）' (Join-Path $root 'sign.ps1') $argsH
   })
 $BtnUninstall.Add_Click({
     Invoke-Tool '卸载应用' (Join-Path $root 'uninstall.ps1') @{}
@@ -247,8 +304,13 @@ $TxtPublisher.Text = [string]$proj.publisher
 $TxtVersion.Text = [string]$proj.version
 $TxtDisplayName.Text = [string]$proj.displayName
 $CmbPlatform.SelectedValue = [string]$proj.platform
-$ChkWinJS.IsChecked = [bool]$proj.useWinJS
 Update-AssetHint
+Update-WinJSOptionState
+if ([bool]$Platforms[[string]$proj.platform].SupportsWinJS) {
+  $ChkWinJS.IsChecked = [bool]$proj.useWinJS
+}
+$ChkTimestamp.IsChecked = $false
+$TxtTimestampServer.Text = 'http://timestamp.digicert.com'
 $null = $sync.Log.Add('工具链控制台就绪。目标平台：' + $Platforms[[string]$proj.platform].Label)
 
 if ($SelfTest) {

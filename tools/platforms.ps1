@@ -24,16 +24,13 @@ $Platforms = [ordered]@{
     ManifestDesc = 'UAP 清单（foundation/windows10 + uap；TargetDeviceFamily Windows.Universal 10.0.10240.0 / MaxVersionTested 10.0.19045.0）'
     TargetOs     = 'Windows 10 / 11（10.0.10240+）'
     ExpectedUA   = 'Windows NT 10.0 / MSAppHost/3.0（本机实测）'
-    # 应用真的使用 WinJS（-UseWinJS / useWinJS=true）时随包携带的官方框架包（单一来源）
-    WinJSPackage = @{
-      Name      = 'Microsoft.WinJS.1.0'
-      Version   = '1.0.9200.20789'
-      File      = 'Microsoft.WinJS.1.0_1.0.9200.20789_neutral__8wekyb3d8bbwe.appx'
-      Sha256    = '3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F'
-      Publisher = $WinJSOfficialPublisher
-    }
+    # 业务事实：Windows 10/11 UWP 没有 WinJS 运行库（也没有 UWP 版 Microsoft.WinJS 框架包），
+    # 不能像 Win8/8.1 那样声明 WinJS PackageDependency；UWP 应用若要用 WinJS 只能把 JS 库随应用本地分发。
+    SupportsWinJS = $false
+    WinJSUnsupportedReason = 'Windows 10/11 UWP 没有 WinJS 运行库，不能声明 WinJS 框架包依赖（WinJS 1.0/2.0 官方框架包仅适用于 win81 / win8 / win8rp）'
     BuildNotes   = @(
       '页面必须是外链 css/js（Win10 本地上下文 CSP 禁止内联脚本），构建会自检。',
+      'UWP 没有 WinJS 运行库：不支持 -UseWinJS 框架依赖；页面若需 WinJS 请随应用本地打包 JS 库（不能用 PackageDependency）。',
       '窗口按宽度响应式：>=960px 三栏、640–959px 两栏、<=639px 单栏。'
     )
   }
@@ -54,6 +51,7 @@ $Platforms = [ordered]@{
     ManifestDesc = 'appx/2010/manifest + m2:（appx/2013/manifest），Prerequisites 6.3.0/6.3.0'
     TargetOs     = 'Windows 8.1（6.3.9600）'
     ExpectedUA   = 'MSIE 11.0 / Windows NT 6.3 / Trident/7.0 / MSAppHost/2.0'
+    SupportsWinJS = $true
     WinJSPackage = @{
       Name      = 'Microsoft.WinJS.2.0'
       Version   = '1.0.9600.17018'
@@ -83,6 +81,7 @@ $Platforms = [ordered]@{
     ManifestDesc = 'appx/2010/manifest，Prerequisites 6.2.1/6.2.1（Win8.0 RTM 的 6.2.9200 对应声明），无 PRI'
     TargetOs     = 'Windows 8.0 RTM（6.2.9200）'
     ExpectedUA   = 'MSIE 10.0 / Windows NT 6.2 / Trident/6.0 / MSAppHost/1.0'
+    SupportsWinJS = $true
     WinJSPackage = @{
       Name      = 'Microsoft.WinJS.1.0'
       Version   = '1.0.9200.20789'
@@ -112,6 +111,7 @@ $Platforms = [ordered]@{
     ManifestDesc = 'appx/2010/manifest（含 build IgnorableNamespaces），Prerequisites 6.2.0/6.2.0（对照 Win8 Release Preview 6.2.8400 范例），Identity ProcessorArchitecture=neutral，无 PRI'
     TargetOs     = 'Windows 8 Release Preview（6.2.8400）'
     ExpectedUA   = 'MSIE 10.0 / Windows NT 6.2 / Trident/6.0 / MSAppHost/1.0（Release Preview 同代 IE10 内核）'
+    SupportsWinJS = $true
     WinJSPackage = @{
       Name      = 'Microsoft.WinJS.1.0.RC'
       Version   = '1.0.8377.0'
@@ -135,9 +135,25 @@ function Get-NovsPlatformProfile {
 }
 
 function Get-NovsWinJSPackageInfo {
-  # 返回平台对应的官方 WinJS 框架包元数据（Name/Version/File/Sha256）
+  # 返回平台对应的官方 WinJS 框架包元数据（Name/Version/File/Sha256/Publisher）；
+  # win10（UWP）没有 WinJS 运行库，调用时给出明确错误。
   param([Parameter(Mandatory = $true)][string]$Platform)
-  return (Get-NovsPlatformProfile -Platform $Platform).WinJSPackage
+  $pf = Get-NovsPlatformProfile -Platform $Platform
+  if (-not [bool]$pf.SupportsWinJS -or -not $pf.WinJSPackage) {
+    $reason = '该平台不支持 WinJS 框架包依赖'
+    if ($pf.WinJSUnsupportedReason) { $reason = [string]$pf.WinJSUnsupportedReason }
+    throw ("{0}：{1}" -f $Platform, $reason)
+  }
+  return $pf.WinJSPackage
+}
+
+function Get-NovsWinJSPlatforms {
+  # 支持 WinJS 官方框架包依赖的平台（当前为 win81 / win8 / win8rp；不含 win10 UWP）
+  $list = @()
+  foreach ($k in @($Platforms.Keys)) {
+    if ([bool]$Platforms[$k].SupportsWinJS) { $list += $k }
+  }
+  return $list
 }
 
 function Get-NovsWinJSDependencyLine {
@@ -146,7 +162,14 @@ function Get-NovsWinJSDependencyLine {
     [Parameter(Mandatory = $true)][string]$Platform,
     [switch]$Declared
   )
-  $w = Get-NovsWinJSPackageInfo -Platform $Platform
+  $pf = Get-NovsPlatformProfile -Platform $Platform
+  if (-not [bool]$pf.SupportsWinJS -or -not $pf.WinJSPackage) {
+    if ($Declared) {
+      throw ("{0}：{1}" -f $Platform, $(if ($pf.WinJSUnsupportedReason) { $pf.WinJSUnsupportedReason } else { '该平台不支持 WinJS 框架包依赖' }))
+    }
+    return '不适用：Windows 10/11 UWP 没有 WinJS 运行库，不声明 WinJS 框架依赖（官方框架包仅 win81 / win8 / win8rp 支持）'
+  }
+  $w = $pf.WinJSPackage
   if ($Declared) {
     return ("已声明 {0}（MinVersion {1}）；官方包随本目录 deps\{2} 携带（SHA256 {3}）；install.ps1 在目标机缺失/过旧时先自动安装" -f $w.Name, $w.Version, $w.File, $w.Sha256)
   }

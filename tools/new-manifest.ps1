@@ -9,7 +9,8 @@
   new-manifest.ps1 -Platform win81                    # 面向 Windows 8.1
   new-manifest.ps1 -Platform win8                     # 面向 Windows 8.0 RTM（6.2.1/6.2.1）
   new-manifest.ps1 -Platform win8rp                   # 面向 Windows 8 Release Preview（6.2.0/6.2.0）
-  new-manifest.ps1 -Platform win8rp -UseWinJS         # 另声明 WinJS 1.0 RC 框架依赖
+  new-manifest.ps1 -Platform win8 -UseWinJS           # 另声明 Windows 8 的 WinJS 1.0 框架依赖
+  # 注意：Windows 10/11 UWP 没有 WinJS 运行库，win10 不能声明 WinJS 框架包依赖。
  #>
 param(
   [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
@@ -238,26 +239,22 @@ if ($PSBoundParameters.ContainsKey('UseWinJS')) { $winjsDepWant = [bool]$UseWinJ
 elseif ($proj -and $null -ne $proj.useWinJS) { $winjsDepWant = [bool]$proj.useWinJS }
 
 if ($winjsDepWant) {
+  $winjsPf = $Platforms[$platform]
+  if (-not [bool]$winjsPf.SupportsWinJS -or -not $winjsPf.WinJSPackage) {
+    $why = '该平台不支持 WinJS 框架包依赖'
+    if ($winjsPf.WinJSUnsupportedReason) { $why = [string]$winjsPf.WinJSUnsupportedReason }
+    throw ("平台 {0} 不能声明 WinJS 依赖：{1}。win10/UWP 若确实需要 WinJS，请把 WinJS JS 库随应用本地打包（不能声明 PackageDependency），或改用 -Platform win81/win8/win8rp -UseWinJS。" -f $platform, $why)
+  }
   # 框架包按平台选择（单一来源：platforms.ps1 的 WinJSPackage）：
-  # win8/win10 → WinJS 1.0；win81 → WinJS 2.0；win8rp → WinJS 1.0 RC（对照范例）。
+  # win8 → WinJS 1.0；win81 → WinJS 2.0；win8rp → WinJS 1.0 RC（对照范例）。
   # 清单 MinVersion == 随仓库携带的官方包版本，build-signed.ps1 会校验并把该包放入 dist\<平台>\deps\。
-  $winjsFw = $Platforms[$platform].WinJSPackage
+  $winjsFw = $winjsPf.WinJSPackage
   if ($WinJSMinVersion -and $WinJSMinVersion -ne $winjsFw.Version) {
     throw ("-WinJSMinVersion={0} 与平台档案固定版本 {1} 不一致：清单 MinVersion、随包官方框架包版本由 tools\platforms.ps1 单一来源维护" -f $WinJSMinVersion, $winjsFw.Version)
   }
-  $depLine = '    <PackageDependency Name="' + $winjsFw.Name + '" MinVersion="' + $winjsFw.Version + '"'
-  if ($platform -eq 'win10') {
-    # UAP 清单的 PackageDependency 必填 Publisher（缺失会 0xC00CE020 清单无效）
-    $depLine += ' Publisher="' + $winjsFw.Publisher + '"'
-  }
-  $depLine += ' />'
-  if ($platform -eq 'win10') {
-    $tpl = $tpl.Replace('</Dependencies>', $depLine + "`n  </Dependencies>")
-  }
-  else {
-    # 8.x 清单架构顺序：Dependencies 放在 Applications/Capabilities 之后（对照真实 8.0 应用）
-    $tpl = $tpl.Replace('</Package>', ("  <Dependencies>`n" + $depLine + "`n  </Dependencies>`n</Package>"))
-  }
+  $depLine = '    <PackageDependency Name="' + $winjsFw.Name + '" MinVersion="' + $winjsFw.Version + '" />'
+  # 8.x 清单架构顺序：Dependencies 放在 Applications/Capabilities 之后（对照真实 8.0 应用）
+  $tpl = $tpl.Replace('</Package>', ("  <Dependencies>`n" + $depLine + "`n  </Dependencies>`n</Package>"))
   $winjsPkgDir = Join-Path $PSScriptRoot 'WinJS'
   $winjsPkgPath = Join-Path $winjsPkgDir $winjsFw.File
   if (-not (Test-Path -LiteralPath $winjsPkgPath)) {
@@ -284,11 +281,10 @@ if ($winjsDepWant) {
   }
   [xml]$wx = $written
   $wnodes = @($wx.SelectNodes('//*[local-name()="PackageDependency"]') | Where-Object {
-    $_.Name -eq $winjsFw.Name -and $_.MinVersion -eq $winjsFw.Version -and
-    ($platform -ne 'win10' -or $_.Publisher -eq $winjsFw.Publisher)
+    $_.Name -eq $winjsFw.Name -and $_.MinVersion -eq $winjsFw.Version
   })
   if ($wnodes.Count -ne 1) {
-    throw ("自检失败：清单缺少 {0} MinVersion={1} 的 PackageDependency（win10 还需 Publisher={2}；应为唯一一条）" -f $winjsFw.Name, $winjsFw.Version, $winjsFw.Publisher)
+    throw ("自检失败：清单缺少 {0} MinVersion={1} 的 PackageDependency（应为唯一一条）" -f $winjsFw.Name, $winjsFw.Version)
   }
 }
 elseif ($writtenHasDep) {
