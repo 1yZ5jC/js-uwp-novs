@@ -79,7 +79,8 @@ js-uwp-novs/
 ├─ tools/
 │  ├─ new-manifest.ps1         按目标平台生成清单（-Platform win10|win81|win8|win8rp；末尾带平台标记）
 │  ├─ platforms.ps1            平台档案（命名空间/OS 声明/资源/WinJS/标记，单一事实来源）
-│  ├─ arch.ps1                 宿主架构检测（32 位进程→x86 / 64 位→x64）与 signtool 定位
+│  ├─ arch.ps1                 宿主架构检测（32 位进程→x86 / 64 位→x64）、signtool 定位与签名/时间戳辅助
+│  ├─ certmgmt.ps1             按发布者解析/生成匹配主题的签名证书（Get-NovsSigningCertificate 等，PS3 兼容）
 │  ├─ project.json             项目参数（平台/身份/版本）——脚本与 GUI 共用
 │  ├─ gui.ps1                  WPF 图形控制台（参数、生成、注册、打包、签名一键）
 │  ├─ winjs.ps1                官方 WinJS 框架包校验/已装版本查询/依赖安装辅助（PS3 兼容）
@@ -105,7 +106,8 @@ js-uwp-novs/
 │  ├─ import_vs.ps1            接手 VS 工程（package.appxmanifest → AppxManifest.xml）
 │  ├─ WinJS/                   官方 WinJS 框架包（Microsoft 签名 .appx；仅应用使用 WinJS 时随 dist\<平台>\deps\ 携带）
 │  ├─ signtool/x64/ x86/       签名命令行（来自 nuget Microsoft.Windows.SDK.BuildTools；按宿主架构自选）
-│  └─ cert/                    dev.pfx / dev.cer（首次 sign.ps1 时生成）
+│  └─ cert/                    dev.pfx / dev.cer（默认发布者证书，首次 sign.ps1/build 时生成）；
+│                              其他发布者的证书按发布者存于 cert\publishers\<slug>-<hash8>.pfx/.cer
 └─ dist/
    ├─ win10/ win81/ win8/ win8rp/  各平台交付目录（appx、dev.cer、install.ps1、dump-logs.ps1、测试指引.txt；
    │                             声明 WinJS 依赖时另有 deps\ 官方框架包）
@@ -178,6 +180,14 @@ powershell -File tools\sign.ps1 -Out dist\win10 -Trust -Install     # 单独签�
 * `sign.ps1` 首次运行会创建自签名代码签名证书（当前用户存储），导出 `tools\cert\dev.pfx/.cer`；
   `-Trust` 把 .cer 装入 `LocalMachine\TrustedPeople`（需管理员）；证书主题必须与清单
   `<Identity Publisher>` 一致（默认 `CN=NoVS JS UWP Demo`）。
+* **修改发布者 → 自动生成匹配证书（1.2.9.0 起）**：证书主题必须与清单发布者完全一致，
+  工具链已把这个匹配做成自动——`build-signed.ps1`（含 `-Publisher` 覆盖参数）按**本次清单的
+  Identity Publisher** 解析签名证书：该发布者的 `.pfx` 已存在则复用（`tools\cert\publishers\<slug>-<hash8>.pfx`，
+  默认发布者沿用 `tools\cert\dev.pfx`）；当前用户库有同主题证书则导出复用；都没有则用
+  `New-SelfSignedCertificate` 新建（带 Code Signing EKU，Win8/8.1 老参数集退回
+  `CodeSigningCert`）并导出 pfx/cer。`sign.ps1` 不传 `-Subject` 时自动取包清单发布者为主题，
+  显式传入且与清单不一致时仅警告。因此**改发布者不需要手动造证书**：改 `project.json` /
+  GUI 输入框（或 `build-signed.ps1 -Publisher "CN=..."`）后构建即可，GUI ⑤ / `sign.ps1` 也会自动匹配。
 * **时间戳副署（1.2.9.0 起）**：`sign.ps1` / `build-signed.ps1` 支持 `-Timestamp`（默认公开服务器
   `http://timestamp.digicert.com`）与 `-TimestampServer <url>`（自定义并启用）。实现为 signtool 的
   `/tr <url> /td sha256`（RFC 3161），失败自动回退兼容 `/t <url>`；两种方式都失败时报错并保留
@@ -833,6 +843,40 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
       - **边界**：真实部署环境若走代理/防火墙，需放行到时间戳服务器的 80/443；`/t` 回退仅在
         RFC 3161 失败后触发（本机 digicert 两种模式均直接成功，回退路径经失败注入验证到
         “两次都失败报错”为止，未实测“RFC3161 失败但 /t 成功”的服务器组合）。
+32. **1.2.9.0：修改发布者 → 自动生成匹配主题的签名证书（2026-12-23）**
+    - **背景**：侧载安装要求“签名证书主题 == 清单 Identity Publisher”（不一致安装报
+      签名/发布者不匹配）。此前改发布者需要用户自己用 New-SelfSignedCertificate 造同主题证书并
+      替换 `tools\cert\dev.pfx`——现在自动化。
+    - **实现**：新增 `tools\certmgmt.ps1`（PS3 兼容）：
+      `Get-NovsDefaultPublisher` / `Get-NovsCertSlug`（发布者 → 文件系统安全 slug + SHA256 前 8 位防碰撞）/
+      `Get-NovsCertPaths` / `Get-NovsSigningCertificate`。证书按发布者管理：默认发布者
+      `CN=NoVS JS UWP Demo` 沿用 `tools\cert\dev.pfx/dev.cer`（向后兼容）；其他发布者独立存放
+      `tools\cert\publishers\<slug>-<hash8>.pfx/.cer`（同一发布者稳定复用，不同发布者互不覆盖）。
+      解析顺序：pfx 文件存在 → 复用；`Cert:\CurrentUser\My` 有同主题且带私钥的证书 → 导出复用；
+      都没有 → `New-SelfSignedCertificate` 新建（`-Type Custom` + Code Signing EKU，失败退回
+      `CodeSigningCert`——与 sign.ps1 历史行为一致）再导出。
+    - **接入点**：`build-signed.ps1` 读取**本次生成清单的 Identity Publisher**（`-Publisher` 参数可
+      覆盖，不写回 project.json），经 `Get-NovsSigningCertificate` 解析证书后签名，交付目录
+      `dev.cer` 随之使用对应发布者的 .cer；`测试指引.txt` 的证书发布者说明改为
+      `__PUBLISHER__` 占位按实际值填充。`sign.ps1` 不传 `-Subject` 时自动取包清单发布者为主题，
+      显式传入且与清单不一致时警告。GUI 底部提示注明“修改发布者后构建/签名会自动生成匹配主题的签名证书”。
+    - **实测（本机 Server 2022，PowerShell 5.1）**：
+      - `build-signed.ps1 -Platform win10 -Publisher 'CN=NoVS PubTest'` → exit 0：清单
+        `Publisher="CN=NoVS PubTest"`、自动创建证书（`Source=created-new`，存于
+        `tools\cert\publishers\CN=NoVS_PubTest-42fc9fa5.pfx`）、signtool `Successfully signed`，
+        `project.json` 的 publisher 不被改写；`certmgmt.ps1` 单元验证：路径解析（默认/自定义）、
+        首次创建→导出、二次调用 `Source=file` 幂等复用。
+      - `sign.ps1 -Subject` 与包清单发布者不一致 → 正确警告；`get-winjs.ps1`/GUI 回归正常。
+      - **本沙箱环境边界（如实记录）**：本环境对 **2026-12-23 当天新建的密钥容器**存在异常——
+        signtool 跨进程/跨调用使用当天新建的密钥会报 `SignerSign() failed (0x8007000B)`（对
+        CNG（New-SelfSignedCertificate）与 CAPI（certreq AT_SIGNATURE）皆然，x64/x86、pfx 与
+        `/sha1` 库路由一致），而 12/19 创建的 `dev.pfx` 密钥一切正常，.NET（RSACng）对当天新钥
+        签名正常，密钥容器文件 ACL/属主/证书结构（扩展字节级）与旧证书完全一致。同一调用内
+        “建证书→签新鲜包”（即 build-signed 的实际流程）已实测成功。真实机器上
+        New-SelfSignedCertificate 代码签名证书是 VS 的标准做法，预期无此限制；**单独重签已有
+        发布者证书包的场景（GUI ⑤ / `sign.ps1`）待用户真机验证**。
+    - **证书管理**：所有发布者的证书都在当前用户库 `Cert:\CurrentUser\My`（主题=发布者）+ 项目内
+      pfx/cer 文件双份；清理方式见第 12 节。pfx 密码统一 `novs`。
 
 ## 11. 边界与不适用场景
 
@@ -860,5 +904,6 @@ tools\uninstall.ps1                                              # 卸载应用
 Get-ChildItem Cert:\LocalMachine\TrustedPeople |
   Where-Object Subject -eq 'CN=NoVS JS UWP Demo' | Remove-Item   # 移除信任的测试证书
 Remove-Item Cert:\CurrentUser\My\<thumbprint>                    # 移除签名证书（可选）
+Remove-Item tools\cert\publishers -Recurse -Force                # 移除按发布者生成的证书文件（可选）
 Remove-Item ..\.sdk-ref, dist-ref -Recurse -Force                # 移除对照用的参考工具与产物
 ```

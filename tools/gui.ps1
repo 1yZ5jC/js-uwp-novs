@@ -113,7 +113,7 @@ $proj = Read-Project
              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
 
     <TextBlock Grid.Row="5" Foreground="#6D7A94" Margin="0,6,0,0" TextWrapping="Wrap"
-               Text="清单与图标都是生成物：改参数 → ①② 重新生成 → ③ 日常跑 → ④⑤ 打包分发（全平台统一输出到 dist\&lt;平台&gt;\；8.x 平台勾选 WinJS 时官方框架包随 deps\ 携带；win10 UWP 没有 WinJS 运行库）。平台差异见 README 第 9 节。"/>
+               Text="清单与图标都是生成物：改参数 → ①② 重新生成 → ③ 日常跑 → ④⑤ 打包分发（全平台统一输出到 dist\&lt;平台&gt;\；8.x 平台勾选 WinJS 时官方框架包随 deps\ 携带；win10 UWP 没有 WinJS 运行库）。修改发布者后构建/签名会自动生成匹配主题的签名证书。平台差异见 README 第 9 节。"/>
   </Grid>
 </Window>
 "@

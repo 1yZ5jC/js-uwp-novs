@@ -18,6 +18,8 @@
  #>
 param(
   [string]$Package,
+  # 证书主题。不传时自动取包清单 <Identity Publisher>（证书主题必须与发布者一致）；
+  # 显式传入且与包清单不一致时仅警告（按显式值签名，安装可能失败）。
   [string]$Subject = 'CN=NoVS JS UWP Demo',
   [string]$Out = (Join-Path $PSScriptRoot '..\dist'),
   [string]$Password = 'novs',
@@ -30,6 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'arch.ps1')   # Get-NovsHostArch / Find-NovsSigntool（x64 / ia32 双架构）
+. (Join-Path $PSScriptRoot 'certmgmt.ps1') # 按发布者解析/生成匹配主题的签名证书（Get-NovsSigningCertificate）
 . (Join-Path $PSScriptRoot 'winjs.ps1') # -Install 时按清单 PackageDependency 检查/安装随包官方框架包
 
 # ---- 0) 可选：获取签名命令行 ----
@@ -68,39 +71,35 @@ if (-not $Package) {
 }
 if (-not $Package -or -not (Test-Path $Package)) { throw '未找到要签名的 .appx（先运行 pack.ps1）' }
 
-# ---- 2) 证书：复用或新建（带 Code Signing EKU，侧载校验需要）----
-$cert = Get-ChildItem Cert:\CurrentUser\My |
-  Where-Object { $_.Subject -eq $Subject -and $_.HasPrivateKey } |
-  Sort-Object NotAfter -Descending | Select-Object -First 1
-if (-not $cert) {
-  Write-Host "创建自签名代码签名证书：$Subject"
-  try {
-    $cert = New-SelfSignedCertificate -Type Custom -Subject $Subject `
-      -KeyUsage DigitalSignature -FriendlyName 'NoVS JS UWP (self-signed)' `
-      -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(3) `
-      -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
-  } catch {
-    # Windows 8/8.1 的 New-SelfSignedCertificate 参数集更老，退回 CodeSigningCert 类型
-    $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $Subject `
-      -KeyUsage DigitalSignature -FriendlyName 'NoVS JS UWP (self-signed)' `
-      -CertStoreLocation 'Cert:\CurrentUser\My' -NotAfter (Get-Date).AddYears(3)
+# ---- 1b) 证书主题：默认自动匹配包清单 <Identity Publisher>（侧载要求主题与发布者一致）----
+$subjectSpecified = $PSBoundParameters.ContainsKey('Subject')
+$manifestPublisher = ''
+try {
+  [xml]$pkgManifest = Get-NovsAppxManifestText -Path $Package
+  $pkgIdNode = $pkgManifest.SelectSingleNode('//*[local-name()="Identity"]')
+  if ($pkgIdNode) { $manifestPublisher = ([string]$pkgIdNode.Publisher).Trim() }
+} catch { }
+if ($subjectSpecified) {
+  if ($manifestPublisher -and $manifestPublisher -ne $Subject) {
+    Write-Warning ("显式指定的 -Subject（{0}）与包清单发布者（{1}）不一致：安装会因签名/发布者不匹配失败。" -f $Subject, $manifestPublisher)
   }
 }
-$certDir = Join-Path $PSScriptRoot 'cert'
-New-Item -ItemType Directory -Force -Path $certDir | Out-Null
-$pfxPath = Join-Path $certDir 'dev.pfx'
-$cerPath = Join-Path $certDir 'dev.cer'
-$sec = ConvertTo-SecureString -String $Password -Force -AsPlainText
-Export-PfxCertificate -Cert $cert -FilePath $pfxPath -Password $sec | Out-Null
-Export-Certificate -Cert $cert -FilePath $cerPath -Type CERT | Out-Null
-Write-Host "证书：$pfxPath"
-Write-Host "证书：$cerPath"
+elseif ($manifestPublisher) {
+  $Subject = $manifestPublisher
+  Write-Host ("签名主题自动匹配包清单发布者：{0}" -f $Subject)
+}
+
+# ---- 2) 证书：按发布者解析/生成（默认发布者沿用 tools\cert\dev.pfx；其他发布者独立存放于 tools\cert\publishers\）----
+$projectRoot = Split-Path $PSScriptRoot -Parent
+$signCert = Get-NovsSigningCertificate -Root $projectRoot -Publisher $Subject -Password $Password
+$pfxPath = $signCert.PfxPath
+$cerPath = $signCert.CerPath
+Write-Host ("证书主题：{0}（{1}）" -f $signCert.Subject, $signCert.Source)
 
 # ---- 3) 找 signtool 并签名（按宿主架构：32 位 PowerShell / ia32 Windows → x86，64 位 → x64）----
 $hostArch = Get-NovsHostArch
 $signtool = $null
 # 3.1 优先用随仓库的双架构工具 tools\signtool\<arch>\signtool.exe
-$projectRoot = Split-Path $PSScriptRoot -Parent
 $signtool = Find-NovsSigntool -Root $projectRoot -Arch $hostArch
 # 3.2 仓库里没有时再找 PATH / Windows Kits（同架构优先；x64 宿主找不到 x64 时可退回 x86）
 if (-not $signtool) {

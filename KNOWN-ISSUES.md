@@ -220,6 +220,21 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
     RFC 3161 与兼容 `/t` 均报 "timestamp server either could not be reached"，
     脚本明确报错退出（exit 1），目标包保持原签名不被破坏。
   - 边界：回退路径实测覆盖到“两次都失败报错”；未实测“RFC3161 失败但 /t 成功”的服务器组合。
+- **修改发布者 → 自动生成匹配主题的签名证书（1.2.9.0 新增，实测）**：侧载要求“签名证书主题 ==
+  清单 Identity Publisher”。新增 `tools\certmgmt.ps1`（PS3 兼容）：证书按发布者管理——默认发布者
+  `CN=NoVS JS UWP Demo` 沿用 `tools\cert\dev.pfx/dev.cer`（向后兼容），其他发布者独立存放
+  `tools\cert\publishers\<slug>-<hash8>.pfx/.cer`；解析顺序 pfx 文件 → 库内同主题证书导出 →
+  `New-SelfSignedCertificate` 新建（Code Signing EKU，老参数集退回 `CodeSigningCert`）。
+  `build-signed.ps1` 按本次清单发布者解析证书（`-Publisher` 可一次性覆盖，不写回 project.json），
+  交付 `dev.cer` 与测试指引的发布者说明同步；`sign.ps1` 不传 `-Subject` 时自动匹配包清单发布者，
+  显式传入不一致时警告。实测：`build-signed.ps1 -Platform win10 -Publisher 'CN=NoVS PubTest'`
+  → exit 0（清单 Publisher 正确、证书自动创建 `Source=created-new`、`Successfully signed`、
+  project.json 不被改写）；幂等复用（二次调用 `Source=file`）；`-Subject` 不一致警告正确。
+  **本沙箱环境边界**：本环境对 2026-12-23 当天新建的密钥容器存在异常——signtool 跨调用使用当天
+  新钥报 `SignerSign() failed (0x8007000B)`（CNG/CAPI、x64/x86、pfx 与 /sha1 路由一致；12/19 的
+  `dev.pfx` 正常；.NET 对新钥签名正常；证书结构与容器 ACL 字节级一致），同一调用内“建证书→签
+  新鲜包”（build-signed 实际流程）实测成功。真实机器上 New-SelfSignedCertificate 是 VS 标准做法，
+  预期无此限制；**单独重签已有发布者证书包（GUI ⑤ / `sign.ps1`）待用户真机验证**。
 - **pwsh 7 回退修复**：`get-winjs.ps1`、`register.ps1` 在 PowerShell 7 回退调用
   `powershell.exe` 时改为显式拼接 `$fwd` 参数数组，避免 `@PSBoundParameters` 把 switch
   转成字符串；本机无 pwsh 7，未在真 pwsh 7 下运行，仅经 PS 5.1 回归。

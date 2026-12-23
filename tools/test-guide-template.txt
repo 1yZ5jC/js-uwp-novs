@@ -9,7 +9,7 @@
       平台标记：清单文件末尾为 <!-- NOVS-PLATFORM: __PLATFORM__ -->；本指引末尾为 # NOVS-PLATFORM: __PLATFORM__
       打包：纯 PowerShell tools\pack.ps1 手写 ZIP（classic 结构）+ signtool 签名（不使用 makeappx）
 __DEPS_LINE__
-  dev.cer                 自签名测试证书（发布者 CN=NoVS JS UWP Demo）
+  dev.cer                 自签名测试证书（发布者 __PUBLISHER__，与包清单 Identity Publisher 一致）
   install.ps1             通用一键安装脚本（管理员 PowerShell，兼容 Win8 自带 PS 3.0；
                           自动检查清单的框架依赖，缺失/过旧时先安装 deps\ 里随包携带的官方 WinJS 包；
                           仅 8.x 平台声明 WinJS 依赖时才有 deps\——win10 UWP 没有 WinJS 运行库，无此项）

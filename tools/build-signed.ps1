@@ -31,6 +31,9 @@ param(
   [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
   # 不传则用 tools\project.json 的 version（GUI/命令行共用同一版本号，避免清单与文件名不一致）
   [string]$Version,
+  # 可选：本次构建覆盖发布者（Identity Publisher；不写回 project.json）。
+  # 构建会按该发布者自动解析/生成匹配主题的签名证书（主题必须与发布者一致）。
+  [string]$Publisher,
   # 应用真的使用 WinJS 时才声明框架包依赖（同时回写 project.json 的 useWinJS；仅 win81/win8/win8rp，win10 会报错）
   [switch]$UseWinJS,
   # 签名时通过公开时间戳服务器副署时间戳（不传则裸签名；显式传 -TimestampServer 也会启用）
@@ -42,6 +45,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent   # 项目根（js-uwp-novs）；$PSScriptRoot = tools
 . (Join-Path $PSScriptRoot 'platforms.ps1')
 . (Join-Path $PSScriptRoot 'winjs.ps1')     # WinJS 官方框架包校验/依赖辅助
+. (Join-Path $PSScriptRoot 'certmgmt.ps1')  # 按发布者解析/生成匹配主题的签名证书（Get-NovsSigningCertificate）
 . (Join-Path $PSScriptRoot 'arch.ps1')     # Get-NovsHostArch / Find-NovsSigntool（x64 / ia32 双架构）
 $hostArch = Get-NovsHostArch               # 32 位 PowerShell/ia32 Windows → x86；64 位 → x64
 
@@ -177,6 +181,7 @@ Write-Host '  共用页检查通过：src\default.html（外链 css + js，脚�
 # ---- 3) 生成清单（new-manifest.ps1 自带末尾平台标记）----
 $manifestPath = Join-Path $srcDir 'AppxManifest.xml'
 $nmArgs = @{ Platform = $Platform; Version = $Version; Out = $manifestPath }
+if ($Publisher) { $nmArgs.Publisher = $Publisher }
 if ($useWinjsWanted) { $nmArgs.UseWinJS = $true }
 & (Join-Path $PSScriptRoot 'new-manifest.ps1') @nmArgs | Out-Null
 
@@ -204,7 +209,9 @@ if (-not (Test-NovsPlatformMarker -Text $manRaw -Platform $Platform)) {
 $idNode = $m.SelectSingleNode('//*[local-name()="Identity"]')
 $pkgName = [string]$idNode.Name
 $manVer = [string]$idNode.Version
+$manPublisher = ([string]$idNode.Publisher).Trim()
 if (-not $pkgName) { throw '清单缺少 Identity/Name' }
+if (-not $manPublisher) { throw '清单缺少 Identity/Publisher（签名证书主题必须与发布者一致）' }
 if ($manVer -ne $Version) { throw ("清单版本 {0} 与构建版本 {1} 不一致" -f $manVer, $Version) }
 $appNode = $m.SelectSingleNode('//*[local-name()="Application"]')
 if ([string]$appNode.StartPage -ne 'default.html') {
@@ -281,7 +288,10 @@ if (-not (Test-Path $appx)) { throw 'pack.ps1 未产出包文件' }
 $signtool = Find-NovsSigntool -Root $root -Arch $hostArch
 if (-not $signtool) { throw ("未找到 {0} 架构的 signtool（tools\signtool\{0}\signtool.exe）；可运行 tools\sign.ps1 -FetchSigntool 获取双架构工具" -f $hostArch) }
 Write-Host ("签名工具：{0}" -f $signtool)
-$signResult = Invoke-NovsSigntoolSign -SigntoolPath $signtool -PfxPath (Join-Path $root 'tools\cert\dev.pfx') -PackagePath $appx -Password 'novs' -TimestampServer $timestampUrl
+# 按清单发布者解析/生成匹配主题的签名证书（默认发布者沿用 tools\cert\dev.pfx；其他发布者独立存放）
+$signCert = Get-NovsSigningCertificate -Root $root -Publisher $manPublisher -Password 'novs'
+Write-Host ("签名证书主题：{0}（{1}）" -f $signCert.Subject, $signCert.Source)
+$signResult = Invoke-NovsSigntoolSign -SigntoolPath $signtool -PfxPath $signCert.PfxPath -PackagePath $appx -Password 'novs' -TimestampServer $timestampUrl
 if ($signResult.TimestampMode -ne 'None') {
   Write-Host ("  已附加时间戳（{0}）：{1}" -f $signResult.TimestampMode, $timestampUrl)
 }
@@ -374,7 +384,7 @@ try {
 Write-Host '  包内自检通过：清单/末尾平台标记/版本/BOM/无 PRI/外链页'
 
 # ---- 10) 交付目录：同步证书/官方 WinJS 依赖包/通用安装与诊断脚本/生成带平台标记的测试指引，清理旧包 ----
-$cerSrc = Join-Path $root 'tools\cert\dev.cer'
+$cerSrc = $signCert.CerPath
 if (Test-Path $cerSrc) { Copy-Item $cerSrc (Join-Path $outDir 'dev.cer') -Force }
 foreach ($toolFile in @('install.ps1', 'dump-logs.ps1')) {
   $srcTool = Join-Path $PSScriptRoot $toolFile
@@ -413,6 +423,7 @@ else {
 $guide = $guide.Replace('__PLATFORM__', $Platform)
 $guide = $guide.Replace('__LABEL__', $pf.Label)
 $guide = $guide.Replace('__VERSION__', $Version)
+$guide = $guide.Replace('__PUBLISHER__', $manPublisher)
 $guide = $guide.Replace('__PACKAGE__', (Split-Path $appx -Leaf))
 $guide = $guide.Replace('__DEPS_LINE__', $depsLine)
 $guide = $guide.Replace('__MANIFEST_DESC__', $pf.ManifestDesc)
