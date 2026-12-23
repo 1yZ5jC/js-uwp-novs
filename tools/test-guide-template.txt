@@ -1,0 +1,113 @@
+﻿__LABEL__ 目标包测试指引（平台：__PLATFORM__，版本：__VERSION__）
+==================================================================
+
+一、本目录内容（由 tools\build-signed.ps1 统一生成，所有平台结构相同）
+------------------------------------------------------------------
+  __PACKAGE__
+      目标平台：__PLATFORM__（__LABEL__，真机/目标系统：__TARGET_OS__）
+      清单：__MANIFEST_DESC__
+      平台标记：清单文件末尾为 <!-- NOVS-PLATFORM: __PLATFORM__ -->；本指引末尾为 # NOVS-PLATFORM: __PLATFORM__
+      打包：纯 PowerShell tools\pack.ps1 手写 ZIP（classic 结构）+ signtool 签名（不使用 makeappx）
+__DEPS_LINE__
+  dev.cer                 自签名测试证书（发布者 CN=NoVS JS UWP Demo）
+  install.ps1             通用一键安装脚本（管理员 PowerShell，兼容 Win8 自带 PS 3.0；
+                          自动检查清单的框架依赖，缺失/过旧时先安装 deps\ 里随包携带的官方 WinJS 包）
+  dump-logs.ps1           失败时导出诊断日志到桌面 novs-diag.txt
+  测试指引.txt             本文件
+
+  其它平台包在 dist\win10\、dist\win81\、dist\win8\、dist\win8rp\ 下，结构相同，按目标平台取用。
+
+二、平台信息
+------------------------------------------------------------------
+  目标系统        ：__TARGET_OS__
+  预期运行时 UA   ：__EXPECTED_UA__
+  兼容性静态检查  ：__COMPAT_LINE__
+  WinJS 框架依赖  ：__WINJS_LINE__
+  构建保障：
+__BUILD_NOTES__
+
+三、安装（目标机，管理员 PowerShell）
+------------------------------------------------------------------
+1. 右键“开始”菜单的 PowerShell → “以管理员身份运行”，切到本目录：
+     cd <本目录路径>
+     Set-ExecutionPolicy -Scope Process Bypass -Force
+     .\install.ps1
+   脚本会：导入证书到 LocalMachine\TrustedPeople（无 PKI 模块时自动用 certutil）→
+   检查开发者许可证（Win8/8.1 需有效开发者许可证，按提示运行
+   Show-WindowsDeveloperLicenseRegistration 注册，免费）→ 读取应用清单的 PackageDependency：
+   已安装且版本满足则跳过；缺失/过旧时先安装本目录 deps\ 里随包携带的官方 WinJS 框架包 →
+   卸载同名旧包（保留用户数据）→ 安装本目录最新的 .appx；失败时自动打印
+   Get-AppxLog / TWinUI / AppModel 事件。
+
+   也可手动安装（若清单声明框架依赖，先装 deps\ 官方框架包）：
+     Import-Certificate -FilePath .\dev.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+     if (Test-Path .\deps) { Get-ChildItem .\deps\*.appx | ForEach-Object { Add-AppxPackage -LiteralPath $_.FullName } }
+     Get-AppxPackage -Name 'NoVS.JSUWP.Demo' | Remove-AppxPackage
+     Add-AppxPackage -Path .\__PACKAGE__
+
+2. 安装成功后点“开始”菜单里的 “NoVS JS UWP Demo” 启动应用。
+
+四、验收清单
+------------------------------------------------------------------
+[ ] 应用能打开并持续运行（窗口标题 “NoVS JS UWP Demo”），顶栏四个按钮可点：
+    写条日志 / 抛个异常 / 重启 (F5) / 控制台。
+[ ] 页面顶部不应出现红色横幅“启动自检：JavaScript 尚未执行……”（出现=JS 未执行，请截图反馈）。
+[ ] 时钟每秒走字，日期/星期正确，下方“本次已运行 X 分 Y 秒”持续计时。
+[ ] 待办：输入文字回车或点“添加”新增一条；勾选变灰划线并更新“未完成 N 条”；点 × 删除。
+    关闭应用再启动，待办仍在（localStorage 持久化）。
+[ ] 布局：窗口 ≥960px 宽时 时钟 / 待办 / 运行环境 三栏并排；
+    640–959px 两栏（运行环境通栏在下方）；
+    ≤639px 或 Windows 8 snapped（约 320px）时单栏堆叠，顶栏四个按钮仍全部可见、无横向滚动条。
+[ ] 运行环境表有内容：运行模式 “UWP 本地上下文（WWAHost，ms-appx://）”，
+    页面地址 ms-appx:///…/default.html，引擎 UA 含预期标记（见上方“预期运行时 UA”），
+    视口、localStorage 可用、应用数据目录、系统首选语言等。
+[ ] 右下角“控制台 · devconsole.js”有一行蓝色就绪提示（自动换行，第二行不与下一行重叠）。
+[ ] 顶栏“控制台”按钮：控制台可见时带蓝边高亮。
+    - 连点“写条日志”四次：依次新增 示例 console.log（白）/ 示例 console.info（蓝）/
+      示例 console.warn（黄）/ 示例 console.error（红，payload 对象换行）；再点回到 console.log（n 递增）。
+      各日志行独立成行、不重叠。
+    - 点“抛个异常”：新增红色未捕获异常（含文件:行号:列号，1.2.7.0 起为 js/main.js:76:9）；
+      异常文字自动换行为 2 行时，第二行与下一行日志不重叠；应用不能退出/闪退。
+    - 在底部输入框输入 1+1 回车：求值成功（结果 2）；日志区保留历史并追加 [cmd] › 1+1 与 [ret] 2
+      （回车误触“清空”已修复；若仍被清空请截图并反馈）。
+    - 继续输入 location.href 或一句长中文表达式（带引号）回车：长命令/返回值自动换行后
+      各行间距正常、不重叠；历史日志继续累积。
+    - 连续空回车：日志区保持不变。
+    - 点控制台面板右上角“隐藏”：面板消失，顶栏“控制台”按钮变回普通样式（不再高亮）；
+      再点顶栏“控制台”：面板重新出现，原日志全部保留，按钮恢复蓝边高亮；可反复隐藏/打开。
+    - 点“重启 (F5)”：页面重新加载，待办内容保留，控制台恢复显示（就绪提示重新出现，按钮高亮）。
+[ ] 控制台右上角“隐藏/清空”可用：清空只清屏幕日志，boot-log 仍持续记录；隐藏只在本次运行内生效
+    （重启后仍显示控制台；隐藏状态下可用顶栏“控制台”按钮重新打开）。
+[ ] boot-log 黑匣子仍写入：
+    %LOCALAPPDATA%\Packages\NoVS.JSUWP.Demo_p9r4cy8wx3svc\LocalState\boot-log.txt
+    可见就绪行、[log]/[info]/[warn]/[error]/[cmd]/[ret] 等记录（用于排查）。
+
+五、失败时请收集这些信息
+------------------------------------------------------------------
+1. 在目标机以管理员 PowerShell 进本目录，运行：
+     .\dump-logs.ps1
+   桌面生成 novs-diag.txt（系统版本、包状态、TWinUI/AppX 部署/AppModel 事件、boot-log.txt、
+   Application 日志、WWAHost 记录等）。
+2. 应用黑匣子日志路径（存在=devconsole.js 至少执行过；不存在=脚本没跑到）：
+     %LOCALAPPDATA%\Packages\NoVS.JSUWP.Demo_p9r4cy8wx3svc\LocalState\boot-log.txt
+3. 反馈时请附：系统确切版本（运行 winver）、安装方式（脚本/手动）、novs-diag.txt、
+   出问题画面截图（特别是顶部红色横幅/控制台内容）以及本指引的验收结果。
+
+六、关键保障（排查参考）
+------------------------------------------------------------------
+- 全平台共用同一份源码与唯一页面 src\default.html：外链 css/default.css + js/devconsole.js +
+  js/main.js，两个 <script src> 位于 </body> 前，无内联 <script>/内联事件；纯 ES5，CSS 兼容 IE10。
+- 构建统一由 tools\build-signed.ps1 完成（不再有 Windows 8 专用构建/交付流程）：
+  清理残留 PRI/priconfig/旧 Win8 专用页 → 共用页自检 → 生成清单（末尾带平台标记）→
+  全部 js/html/css 补 UTF-8 BOM → 清单校验 → 8.x 兼容性检查 → 纯 PowerShell pack.ps1(classic) →
+  signtool 签名（x64/x86 按宿主架构自动选）→ 包内自检（清单/标记/版本/BOM/无 PRI/外链页）→
+  同步 dev.cer、install.ps1、dump-logs.ps1 并生成本指引（末尾带平台标记）。
+- 包内不含 resources.pri / priconfig.xml / default-win8.html / WinJS 内置拷贝；包内文本文件（default.html、
+  css/default.css、js/devconsole.js、js/main.js）全部带 UTF-8 BOM（8.x 注册期预编译 JS 字节码必需）。
+- WinJS 官方框架包方案（应用真的使用 WinJS 时）：tools\WinJS\ 固定存放 Microsoft 官方签名框架包；
+  build-signed.ps1 -UseWinJS 校验 SHA256/身份/版本/Framework/签名后复制到 dist\<平台>\deps\；
+  install.ps1 先检查清单 PackageDependency 并在缺失/过旧时安装 deps\ 官方包，再安装应用。
+- devconsole.js：日志滚动区容器 .dc-logarea；每条日志行 .dc-line dc-k-<kind>；时间戳浮动、正文块级、
+  word-wrap:break-word；window.dc = { show, hide, toggle, isVisible, clear, log }；
+  setVisible() 同步 #btn-console 的 aria-pressed 与 CSS 高亮；console.* 劫持/事件注册各步 try/catch；
+  main.js 各功能区独立 try/catch；window.onerror 记录后 return true 防止宿主退出。

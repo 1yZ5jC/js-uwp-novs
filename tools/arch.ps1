@@ -8,7 +8,7 @@
     tools\signtool\x86\signtool.exe
   （每个目录 = signtool.exe + 同架构全部 *.dll，来自 nuget Microsoft.Windows.SDK.BuildTools；
     可用 sign.ps1 -FetchSigntool 重新下载并同时铺好 x64 / x86 两套。）
-  本文件被 sign.ps1 / build-for-80.ps1 / build-signed.ps1 点引用（dot-source）。
+  本文件被 sign.ps1 / build-signed.ps1 点引用（dot-source）。
   架构只看当前 PowerShell 进程位宽：
     - 32 位 PowerShell → 'x86'（真 32 位 Windows，或 x64 Windows 上从 SysWOW64 启动的 32 位 PS）
     - 64 位 PowerShell → 'x64'

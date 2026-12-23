@@ -62,7 +62,8 @@ $proj = Read-Project
       <ComboBox x:Name="CmbPlatform" Grid.Column="1" Height="28" SelectedValuePath="Tag">
         <ComboBoxItem Content="Windows 10 / 11 / Server 2016+（uap 清单）" Tag="win10"/>
         <ComboBoxItem Content="Windows 8.1+（m2 清单，本机可跑）" Tag="win81"/>
-        <ComboBoxItem Content="Windows 8.0（纯 2010 清单，6.2.1/6.2.1，真 8.0 机专用）" Tag="win8"/>
+        <ComboBoxItem Content="Windows 8.0（2010 清单，6.2.1/6.2.1）" Tag="win8"/>
+        <ComboBoxItem Content="Windows 8 Release Preview（2010 清单，6.2.0/6.2.0）" Tag="win8rp"/>
       </ComboBox>
       <TextBlock x:Name="TxtAssets" Grid.Column="2" Foreground="#8A97B5"
                  VerticalAlignment="Center" Margin="12,0,0,0" TextWrapping="Wrap"/>
@@ -85,7 +86,8 @@ $proj = Read-Project
 
     <WrapPanel Grid.Row="2" Margin="0,10,0,0">
       <CheckBox x:Name="ChkWinJS" Content="使用 WinJS 框架依赖" Margin="0,8,14,4"
-                VerticalAlignment="Center" Foreground="#9FB0D0"/>
+                VerticalAlignment="Center" Foreground="#9FB0D0"
+                ToolTip="勾选后清单声明对应平台官方 WinJS 框架依赖；构建会校验 tools\WinJS\ 官方包并复制到 dist\&lt;平台&gt;\deps\，install.ps1 在目标机缺失/过旧时先装"/>
       <Button x:Name="BtnManifest"  Content="① 生成清单"   Width="120" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnIcons"     Content="② 生成图标"   Width="120" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnRegister"  Content="③ 注册并启动" Width="120" Height="30" Margin="0,0,8,4"/>
@@ -93,7 +95,7 @@ $proj = Read-Project
       <Button x:Name="BtnSign"      Content="⑤ 签名并安装" Width="120" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnUninstall" Content="卸载"        Width="80"  Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnStatus"    Content="刷新状态"     Width="90"  Height="30"/>
-      <Button x:Name="BtnCompat"    Content="Win8.0 检查"  Width="110" Height="30"/>
+      <Button x:Name="BtnCompat"    Content="8.x 兼容检查" Width="110" Height="30"/>
     </WrapPanel>
 
     <TextBox x:Name="TxtLog" Grid.Row="3" Margin="0,10,0,0" Background="#0D1017" Foreground="#D7DEEA"
@@ -101,7 +103,7 @@ $proj = Read-Project
              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextWrapping="NoWrap"/>
 
     <TextBlock Grid.Row="4" Foreground="#6D7A94" Margin="0,6,0,0" TextWrapping="Wrap"
-               Text="清单与图标都是生成物：改参数 → ①② 重新生成 → ③ 日常跑 → ④⑤ 打包分发。平台差异见 README 第 9 节。"/>
+               Text="清单与图标都是生成物：改参数 → ①② 重新生成 → ③ 日常跑 → ④⑤ 打包分发（全平台统一输出到 dist\&lt;平台&gt;\，WinJS 依赖包随 dist\&lt;平台&gt;\deps\ 携带）。平台差异见 README 第 9 节。"/>
   </Grid>
 </Window>
 "@
@@ -150,6 +152,8 @@ function Update-AssetHint {
   $p = [string]$CmbPlatform.SelectedValue
   $t = '清单引用：' + ($Platforms[$p].Assets -join '，')
   if ($Platforms[$p].Note) { $t += "`n说明：" + $Platforms[$p].Note }
+  $w = $Platforms[$p].WinJSPackage
+  $t += ("`nWinJS 官方包：{0} {1}（勾选依赖时随 dist\{2}\deps\ 携带，install.ps1 按需先装）" -f $w.Name, $w.Version, $p)
   $TxtAssets.Text = $t
 }
 
@@ -194,17 +198,12 @@ $BtnRegister.Add_Click({
   })
 $BtnPack.Add_Click({
     $p = Sync-FromUi
-    # 打包一律走纯 PowerShell pack.ps1（classic 结构，signtool 可签；不用 makeappx）
-    if ($p.platform -eq 'win8') {
-      Invoke-Tool '打包 .appx（8.0 目标：纯 PowerShell 打包 + 签名 + 自校验）' (Join-Path $root 'build-for-80.ps1') @{}
-    }
-    else {
-      Invoke-Tool '打包 .appx（纯 PowerShell 打包 + 签名）' (Join-Path $root 'build-signed.ps1') @{ Platform = $p.platform }
-    }
+    # 所有平台统一走 build-signed.ps1（纯 PowerShell pack.ps1 classic + signtool 签名 + 包内自检），输出 dist\<平台>\
+    Invoke-Tool '打包 .appx（全平台统一：纯 PowerShell 打包 + 签名 + 自校验）' (Join-Path $root 'build-signed.ps1') @{ Platform = $p.platform }
   })
 $BtnSign.Add_Click({
     $p = Sync-FromUi
-    $outDir = if ($p.platform -eq 'win8') { Join-Path $root 'dist\for-win80' } else { Join-Path $root 'dist' }
+    $outDir = Join-Path $root ("dist\" + $p.platform)
     Invoke-Tool '签名并安装（证书 + TrustedPeople）' (Join-Path $root 'sign.ps1') @{ Trust = $true; Install = $true; Out = $outDir }
   })
 $BtnUninstall.Add_Click({
@@ -237,9 +236,9 @@ $BtnStatus.Add_Click({
     $null = $sync.Jobs.Add(@{ Ps = $ps; Rs = $rs })
   })
 
-# Win8.0 兼容性静态检查（8.0 宿主行为需真机验证，本检查拦住代码层面的不兼容）
+# 8.x 兼容性静态检查（win8 / win8rp / win81 宿主行为需真机验证，本检查拦住代码层面的不兼容）
 $BtnCompat.Add_Click({
-    Invoke-Tool 'Win8.0 兼容性检查（IE10 内核静态扫描）' (Join-Path $root 'check-80compat.ps1') @{}
+    Invoke-Tool '8.x 兼容性检查（IE10/IE11 内核静态扫描）' (Join-Path $root 'check-80compat.ps1') @{}
   })
 
 # 初始值

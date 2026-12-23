@@ -1,7 +1,8 @@
 ﻿<#
 .SYNOPSIS
   用 PowerShell + GDI+（System.Drawing）生成清单引用的全部 PNG 资源。
-  生成“全平台并集”（win10/win81/win8 各自引用的尺寸都覆盖），切换平台不缺图。
+  生成“全平台并集”（win10/win81/win8/win8rp 各自引用的尺寸都覆盖），切换平台不缺图；
+  win8 与 win8rp 共用 Logo.png / SmallLogo.png 资源集。
 #>
 param([string]$Out = (Join-Path $PSScriptRoot '..\src\images'))
 

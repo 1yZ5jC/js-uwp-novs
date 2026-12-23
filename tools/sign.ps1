@@ -8,7 +8,8 @@
                   （仅需网络，无需装 SDK）。打包用纯 PowerShell 的 pack.ps1，不需要 makeappx。
                   宿主是 32 位 PowerShell / ia32 Windows 时，后续自动选用 x86 版签名工具。
   -Trust          把证书装入 LocalMachine\TrustedPeople（侧载信任要求，需管理员）。
-  -Install        签名后直接 Add-AppxPackage -Path 安装。
+  -Install        签名后直接 Add-AppxPackage -Path 安装（清单声明 WinJS 依赖时，会先按需
+                  从包旁 deps\ 或 tools\WinJS\ 安装随包携带的官方框架包）。
   开发期不需要本脚本：register.ps1 的 loose register 不要求签名。
  #>
 param(
@@ -23,6 +24,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'arch.ps1')   # Get-NovsHostArch / Find-NovsSigntool（x64 / ia32 双架构）
+. (Join-Path $PSScriptRoot 'winjs.ps1') # -Install 时按清单 PackageDependency 检查/安装随包官方框架包
 
 # ---- 0) 可选：获取签名命令行 ----
 if ($FetchSigntool) {
@@ -134,6 +136,15 @@ if ($Trust) {
   Write-Host '已把证书装入 LocalMachine\TrustedPeople'
 }
 if ($Install) {
+  # 清单声明了 WinJS 框架依赖时：先确保本机已装满足版本（优先用包旁 deps\，其次 tools\WinJS\）
+  $deps = @(Get-NovsAppxDependencyList -AppxPath $Package)
+  if ($deps.Count -gt 0) {
+    $pkgDir = Split-Path $Package -Parent
+    $searchDirs = @()
+    if ($pkgDir) { $searchDirs += (Join-Path $pkgDir 'deps') }
+    $searchDirs += (Join-Path $PSScriptRoot 'WinJS')
+    Install-NovsFrameworkDependencies -Dependencies $deps -DepsDir $searchDirs
+  }
   Add-AppxPackage -Path $Package -ForceApplicationShutdown
   Write-Host "已安装（Add-AppxPackage -Path）：$Package"
 }

@@ -1,53 +1,79 @@
 ﻿<#
 .SYNOPSIS
-  把 8.0 目标的包部署到真 Windows 8.0 机器/虚拟机，完成最终激活验证。
-  这是 8.0 兼容性验证链的最后一环：本机可用 win8 包做 8.0 兼容模式实测，但宿主二进制
-  不是 8.0 RTM，最终仍需真机确认（本脚本未在本环境实测——本机无 8.0 系统）。
+  把指定平台的包部署到远端 Windows 目标机（WinRM），完成安装与启动验证。
+  平台与本地构建一致：-Platform win10 | win81 | win8 | win8rp（不传则读 tools\project.json）。
+  本地先用统一的 build-signed.ps1 构建出 dist\<平台>\ 下的签名包，再连同 dev.cer、
+  install.ps1、dump-logs.ps1 拷到目标机，远程调用通用 install.ps1 安装并启动。
+  说明：本脚本未在本环境实测（本机无独立目标机/8.0 系统）；目标机也可直接拷
+  dist\<平台>\ 目录后管理员运行 install.ps1，效果相同。
 
 .NOTES
   目标机前置条件：
     1) 启用 PowerShell 远程：Enable-PSRemoting -Force（管理员）
     2) 启用网络级共享（admin$）或调整拷贝方式
-    3) 开发者许可证：远程会话里运行 Show-WindowsDeveloperLicenseRegistration（免费）
+    3) 开发者许可证/开发者模式：Win8/8.1 运行 Show-WindowsDeveloperLicenseRegistration；
+       Win10+ 开启开发者模式
     4) 若域外机器：Set-Item WSMan:\localhost\Client\TrustedHosts <本机名> -Force
  #>
 param(
   [Parameter(Mandatory = $true)][string]$ComputerName,
   [pscredential]$Credential,
-  [string]$Src = (Join-Path $PSScriptRoot '..\src'),
+  [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
+  [string]$Version,
+  [switch]$UseWinJS,
   [string]$RemoteDir = 'C:\NoVSDeploy'
 )
 
 $ErrorActionPreference = 'Stop'
-$ps = @{ ComputerName = $ComputerName }
-if ($Credential) { $ps.Credential = $Credential }
+$root = Split-Path $PSScriptRoot -Parent
 
-# 1) 打包（8.0 目标：清单由 project.json 的平台决定，6.2.1 声明）
-& (Join-Path $PSScriptRoot 'pack.ps1') -Src $Src
-$pkg = Get-ChildItem (Join-Path $PSScriptRoot '..\dist') -Filter *.appx |
-  Sort-Object LastWriteTime -Descending | Select-Object -First 1
+# 1) 统一构建（缺省平台读 project.json；产物在 dist\<平台>\；传 -UseWinJS 时一并声明依赖并携带官方包）
+$buildArgs = @{}
+if ($Platform) { $buildArgs.Platform = $Platform }
+if ($Version) { $buildArgs.Version = $Version }
+if ($UseWinJS) { $buildArgs.UseWinJS = $true }
+& (Join-Path $PSScriptRoot 'build-signed.ps1') @buildArgs | Out-Null
 
-# 2) 证书（sign.ps1 首次运行会生成 dev.cer）
-$cert = Join-Path $PSScriptRoot 'cert\dev.cer'
-if (-not (Test-Path $cert)) { & (Join-Path $PSScriptRoot 'sign.ps1') | Out-Null }
+$pj = Get-Content (Join-Path $PSScriptRoot 'project.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $Platform) { $Platform = [string]$pj.platform }
+$outDir = Join-Path $root ("dist\" + $Platform)
+$appx = Get-ChildItem $outDir -Filter *.appx | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $appx) { throw ("未找到构建产物：{0}\*.appx" -f $outDir) }
 
-# 3) 拷贝到目标机
+# 2) 拷贝到目标机：包 + dev.cer + install.ps1 + dump-logs.ps1 + deps\（启用 WinJS 时）
 $destUnc = '\\{0}\C${1}' -f $ComputerName, ($RemoteDir -replace '^C:', '')
 New-Item -ItemType Directory -Force -Path $destUnc | Out-Null
-Copy-Item $pkg.FullName $destUnc -Force
-Copy-Item $cert $destUnc -Force
-Write-Host ("已拷贝：{0} + dev.cer → {1}" -f $pkg.Name, $destUnc)
-
-# 4) 远程：信任证书 → 安装 → 启动
-Invoke-Command @ps -ScriptBlock {
-  param($dir)
-  Import-Certificate -FilePath (Join-Path $dir 'dev.cer') -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
-  Add-AppxPackage -Path (Get-ChildItem $dir -Filter *.appx | Select-Object -First 1).FullName
-  if (Get-Command Get-WindowsDeveloperLicense -ErrorAction SilentlyContinue) {
-    Write-Output ("开发者许可证有效: {0}" -f (Get-WindowsDeveloperLicense).IsValid)
+foreach ($srcFile in @($appx.FullName, (Join-Path $outDir 'dev.cer'), (Join-Path $PSScriptRoot 'install.ps1'), (Join-Path $PSScriptRoot 'dump-logs.ps1'))) {
+  if (-not (Test-Path $srcFile)) { throw ("缺少部署文件：{0}" -f $srcFile) }
+  Copy-Item $srcFile $destUnc -Force
+}
+$depsSrcDir = Join-Path $outDir 'deps'
+if (Test-Path $depsSrcDir) {
+  $depsDestUnc = Join-Path $destUnc 'deps'
+  New-Item -ItemType Directory -Force -Path $depsDestUnc | Out-Null
+  foreach ($depFile in @(Get-ChildItem $depsSrcDir -Filter *.appx -File -ErrorAction SilentlyContinue)) {
+    Copy-Item $depFile.FullName $depsDestUnc -Force
   }
-  $aumid = (Get-StartApps | Where-Object { $_.AppID -like '*NoVS*' } | Select-Object -First 1).AppID
-  if ($aumid) { Start-Process "shell:AppsFolder\$aumid"; Write-Output "已启动：$aumid" }
-} -ArgumentList $RemoteDir
+  Write-Host ("已拷贝到 {0}：{1}、dev.cer、install.ps1、dump-logs.ps1、deps\*.appx" -f $destUnc, $appx.Name)
+} else {
+  Write-Host ("已拷贝到 {0}：{1}、dev.cer、install.ps1、dump-logs.ps1" -f $destUnc, $appx.Name)
+}
 
-Write-Host '完成：应用应在目标机上启动。若提示开发者许可证，先在目标机运行 Show-WindowsDeveloperLicenseRegistration。'
+# 3) 远程调用通用 install.ps1（csript/PS3 兼容），再用 AUMID 启动
+$ps = @{ ComputerName = $ComputerName }
+if ($Credential) { $ps.Credential = $Credential }
+Invoke-Command @ps -ScriptBlock {
+  param($dir, $appxName)
+  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'install.ps1') -Package (Join-Path $dir $appxName)
+  if ($LASTEXITCODE -ne 0) { throw ("远程 install.ps1 失败，退出码 {0}" -f $LASTEXITCODE) }
+  $pkg = Get-AppxPackage -Name 'NoVS.JSUWP.Demo' -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($pkg) {
+    $aumid = '{0}!App' -f $pkg.PackageFamilyName
+    Start-Process ("shell:AppsFolder\" + $aumid)
+    Write-Output ("已启动：{0}" -f $aumid)
+  } else {
+    Write-Output '安装命令完成，但未查到包，请在目标机手动确认。'
+  }
+} -ArgumentList $RemoteDir, $appx.Name
+
+Write-Host '完成：应用应在目标机上启动。失败时可在目标机本目录运行 .\dump-logs.ps1 导出 novs-diag.txt。'

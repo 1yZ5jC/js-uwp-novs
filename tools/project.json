@@ -1,8 +1,8 @@
 ﻿{
-    "platform":  "win8",
+    "platform":  "win10",
     "name":  "NoVS.JSUWP.Demo",
     "publisher":  "CN=NoVS JS UWP Demo",
-    "version":  "1.2.7.0",
+    "version":  "1.2.9.0",
     "displayName":  "NoVS JS UWP Demo",
     "publisherDisplayName":  "Local Developer",
     "bg":  "#1f2430",

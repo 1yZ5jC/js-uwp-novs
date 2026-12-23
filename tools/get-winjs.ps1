@@ -1,32 +1,98 @@
 ﻿<#
 .SYNOPSIS
-  当应用真的需要 WinJS 时，把 WinJS 1.0 库（js + css）从本机已安装的
-  Microsoft.WinJS.1.0 框架包提取到 src\WinJS\，供 default.html 引用。
+  校验随仓库携带的官方 WinJS 框架包（tools\WinJS\*.appx），可选安装到本机。
+  旧版“把 WinJS 库提取到 src\WinJS 做内置拷贝”的方案已废弃：现在应用真正使用 WinJS 时，
+  由清单声明 PackageDependency，构建校验并携带官方框架包（dist\<平台>\deps\），安装脚本按需先装。
+.DESCRIPTION
+  每个目标平台的官方包元数据（名称/版本/文件名/SHA256）定义在 tools\platforms.ps1 的 WinJSPackage：
+    win10 / win8 → Microsoft.WinJS.1.0   1.0.9200.20789
+    win81        → Microsoft.WinJS.2.0   1.0.9600.17018
+    win8rp       → Microsoft.WinJS.1.0.RC 1.0.8377.0
+  本脚本逐个验证：文件存在、SHA256 与平台档案一致、AppxManifest 的 Name/Version/Neutral/Framework、
+  Microsoft 发布者、AppxSignature.p7x，以及（系统支持时）Authenticode 有效签名。
 .EXAMPLE
   powershell -File tools\get-winjs.ps1
-  # 之后在 default.html 里：
-  #   <link href="/WinJS/css/ui-dark.css" rel="stylesheet" />
-  #   <script src="/WinJS/js/base.js"></script>
+  powershell -File tools\get-winjs.ps1 -Platform win81
+  powershell -File tools\get-winjs.ps1 -Install     # 把缺失/过旧的官方包装到本机（loose register 用）
  #>
-param([string]$Dest = (Join-Path $PSScriptRoot '..\src\WinJS'))
+param(
+  [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
+  # 把所选平台（不传=全部平台）缺失/过旧的官方框架包安装到本机（Add-AppxPackage；可能需管理员）
+  [switch]$Install
+)
 
 $ErrorActionPreference = 'Stop'
-$fw = Get-AppxPackage -Name 'Microsoft.WinJS.1.0' -ErrorAction SilentlyContinue
-if (-not $fw) {
-  throw '本机未安装 Microsoft.WinJS.1.0 框架包。可从 Windows 8 SDK 的 WinJS 扩展 SDK 侧载，或从 GitHub（winjs/winjs）取 4.x 放入 src\WinJS。'
+
+# Appx cmdlets 在 Windows PowerShell 里最齐全；pwsh 7 下自动转交
+if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
+  $fwd = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+  if ($Platform) { $fwd += @('-Platform', $Platform) }
+  if ($Install) { $fwd += '-Install' }
+  & powershell.exe @fwd
+  exit $LASTEXITCODE
 }
 
-$loc = $fw.InstallLocation
-New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-Copy-Item (Join-Path $loc 'js')  (Join-Path $Dest 'js')  -Recurse -Force
-Copy-Item (Join-Path $loc 'css') (Join-Path $Dest 'css') -Recurse -Force
+. (Join-Path $PSScriptRoot 'platforms.ps1')
+. (Join-Path $PSScriptRoot 'winjs.ps1')
 
-Write-Host "已提取 WinJS 1.0 库到 $Dest（js + css）"
-Write-Host ''
-Write-Host '两种使用方式：'
-Write-Host '  A) 框架引用（真实 8.x 应用的做法，推荐）：'
-Write-Host '     1. new-manifest.ps1 -UseWinJS 声明 PackageDependency（框架包需在目标机侧载）'
-Write-Host '     2. default.html 里直接引用框架包：<script src="//Microsoft.WinJS.1.0/js/base.js"></script>'
-Write-Host '  B) 内置拷贝（本脚本刚做的）：default.html 引用 /WinJS/js/base.js，'
-Write-Host '     优点是不依赖框架包是否安装，代价是库随应用一起分发。'
-Write-Host '提示：8.1 目标用 WinJS 2.0（Microsoft.WinJS.2.0 框架包），本机当前未安装该框架。'
+$pkgDir = Join-Path $PSScriptRoot 'WinJS'
+$targets = if ($Platform) { @($Platform) } else { @($Platforms.Keys) }
+$seen = @{}
+$any = $false
+$line = '=' * 78
+Write-Host $line
+Write-Host 'WinJS 官方框架包（随仓库携带于 tools\WinJS\）'
+Write-Host $line
+
+foreach ($p in $targets) {
+  $w = Get-NovsWinJSPackageInfo -Platform $p
+  if ($seen.ContainsKey($w.File)) { continue }
+  $seen[$w.File] = $true
+  $any = $true
+  $pkgPath = Join-Path $pkgDir $w.File
+  Write-Host ("[{0}] {1} {2}" -f $p, $w.Name, $w.Version)
+  $info = Test-NovsWinJSPackage -Path $pkgPath -Meta $w
+  $sigText = if ($info.SignatureOk) {
+    'Valid（Microsoft Corporation）'
+  } else {
+    ('{0}（SHA256 与官方包一致，AppxSignature.p7x 存在）' -f $info.SignatureStatus)
+  }
+  Write-Host ("  包文件  ：tools\WinJS\{0}（{1} 字节）" -f $info.File, $info.Size)
+  Write-Host ("  SHA256  ：{0}" -f $info.Sha256)
+  Write-Host ("  包清单  ：Name={0} Version={1} Arch={2} Framework={3} Publisher=Microsoft Corporation" -f $info.Name, $info.Version, $info.ProcessorArchitecture, $info.Framework)
+  Write-Host ("  包签名  ：{0}" -f $sigText)
+
+  $have = Get-NovsInstalledAppxVersion -Name $w.Name
+  $satisfied = $false
+  if ($have) {
+    try { $satisfied = ([version]$have -ge [version]$w.Version) } catch { }
+  }
+  if ($satisfied) {
+    Write-Host ("  本机状态：已安装 {0}（满足 >= {1}）" -f $have, $w.Version)
+  }
+  elseif ($have) {
+    Write-Host ("  本机状态：已安装 {0}（低于 >= {1}，需要升级）" -f $have, $w.Version)
+  }
+  else {
+    Write-Host ("  本机状态：未安装（需要 >= {0}）" -f $w.Version)
+  }
+
+  if ($Install -and -not $satisfied) {
+    Write-Host ("  安装到本机：Add-AppxPackage -Path `"{0}`"" -f $info.Path)
+    Add-AppxPackage -Path $info.Path -ErrorAction Stop
+    $after = Get-NovsInstalledAppxVersion -Name $w.Name
+    Write-Host ("  安装完成：{0} {1}" -f $w.Name, $after)
+  }
+  Write-Host ''
+}
+
+if (-not $any) { throw '没有可校验的 WinJS 官方包（目标列表为空）' }
+
+if (-not $Install) {
+  Write-Host '说明：'
+  Write-Host '  * 构建分发：tools\build-signed.ps1 -Platform <平台> -UseWinJS 会再次校验官方包，'
+  Write-Host '    把对应官方 .appx 复制到 dist\<平台>\deps\；目标机 install.ps1 会在缺失/过旧时先装。'
+  Write-Host '  * 本机开发：loose register 需本机已有对应框架包；可运行本脚本加 -Install 安装缺失/过旧项。'
+  Write-Host '  * 应用页面用框架引用，例如：<script src="//Microsoft.WinJS.1.0/js/base.js"></script>'
+  Write-Host '    （win81 为 //Microsoft.WinJS.2.0/...；win8rp 为 //Microsoft.WinJS.1.0.RC/...）；不要再用 src\WinJS 内置拷贝。'
+}

@@ -1,15 +1,19 @@
 # js-uwp-novs —— 免 Visual Studio 的 JS UWP 开发工具链
 
 > 本项目在 **Windows Server 2022（build 20348，无任何 Windows SDK、无 Visual Studio）** 上
-> 实机验证通过：改 HTML/JS → 注册运行 → 打包 .appx → 自签名证书签名 → 真机安装 → 启动，
+> 实机验证通过（当前 1.2.9.0：四平台默认包与 `-UseWinJS` 官方框架包携带方案均已实测）：
+> 改 HTML/JS → 注册运行 → 打包 .appx → 自签名证书签名 → 真机安装 → 启动，
 > 全程只用了 PowerShell + 系统自带组件 + 一个外部签名命令行（signtool）。
 
-> **命名澄清**：本项目覆盖三代 JS 应用——**Windows 8.0（WinJS 1.0，当年叫 Windows Store
-> 应用）**、**Windows 8.1（WinJS 2.0）** 与 **Windows 10（UWP）**。“UWP”严格来说只指
-> Win10 之后的形态。项目**默认目标平台 = win8**（`project.json` 的 `platform` 字段，
-> 或 GUI 下拉框切换）；本机（Server 2022）演示 UWP 形态时可临时切 win10。
+> **命名澄清**：本项目覆盖四代目标形态——**Windows 8.0（WinJS 1.0，当年叫 Windows Store
+> 应用）**、**Windows 8 Release Preview（WinJS 1.0 RC，6.2.0/6.2.0 清单）**、**Windows 8.1
+> （WinJS 2.0）** 与 **Windows 10/11（UWP）**。“UWP”严格来说只指 Win10 之后的形态。
+> 项目**默认目标平台由 `tools\project.json` 的 `platform` 决定（当前为 `win10`；可选
+> `win10 | win81 | win8 | win8rp`，也可用 GUI 下拉框或 `-Platform` 切换）**。所有平台统一由
+> `tools\build-signed.ps1 -Platform <平台>` 构建，产物在 `dist\<平台>\`；Windows 8.0 / 8 RP
+> 不再有单独的构建、安装或交付流程，只是 `-Platform` 的两个取值。
 
-> **操作教程**：CUI 与 GUI 的分步使用说明、参数解释、平台选择、真 8.0 部署与故障排查见
+> **操作教程**：CUI 与 GUI 的分步使用说明、参数解释、平台选择、真机部署与故障排查见
 > **[使用说明书.md](使用说明书.md)**（GUI 截图见 [docs/gui-console.png](docs/gui-console.png)）。
 
 ---
@@ -48,10 +52,10 @@ JS UWP 是 UWP 家族里唯一**没有编译环节**的分支：
 
 ## 2. 环境要求
 
-* Windows 10 / 11 / Server 2016+（Win8/8.1 见第 9 节）；
+* Windows 10 / 11 / Server 2016+（Win8/8.1/8RP 见第 9 节；工具链脚本按 PowerShell 3.0 兼容写法编写，真 PS3 未在本机实测）；
 * **开发者模式**（设置 → 开发者选项；或注册表
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock\AllowDevelopmentWithoutDevLicense = 1`）；
-* Windows PowerShell 5.1（系统自带；pwsh 7 也能跑，脚本会自动转交）；
+* Windows PowerShell 5.1（系统自带；pwsh 7 也能跑，涉及 Appx cmdlet 的脚本会自动转交 `powershell.exe`，并用显式参数数组转交原生参数，避免 switch 被转成字符串）；
 * 打包/安装分发版时：只需一个 `signtool.exe`（见第 6 节）；已随仓库按 **x64 / x86 双架构**备好
   `tools\signtool\x64\`、`tools\signtool\x86\`，脚本按当前 PowerShell 进程位宽自动选用
   （32 位 → x86，64 位 → x64），ia32 环境无需手动切换；
@@ -64,23 +68,30 @@ JS UWP 是 UWP 家族里唯一**没有编译环节**的分支：
 js-uwp-novs/
 ├─ README.md
 ├─ src/                      ← 散装布局 = 源码目录（被直接注册运行）
-│  ├─ AppxManifest.xml         生成物：new-manifest.ps1 按 project.json + 目标平台生成，勿手改
-│  ├─ default.html             全平台（Win8.0/8.1/10）唯一的页面：外链 css + js，脚本在 </body> 前，无内联脚本
+│  ├─ AppxManifest.xml         生成物：new-manifest.ps1 按 project.json + 目标平台生成（末尾带平台标记），勿手改
+│  ├─ default.html             全平台（Win8.0/8RP/8.1/10）唯一的页面：外链 css + js，脚本在 </body> 前，无内联脚本
 │  ├─ css/default.css
 │  ├─ js/devconsole.js         免 VS 的应用内控制台（先于 main.js 加载）
 │  ├─ js/main.js
 │  └─ images/                  清单引用的图标（make-icons.ps1 生成）
 ├─ tools/
-│  ├─ new-manifest.ps1         按目标平台生成清单（-Platform win10|win81|win8）
-│  ├─ platforms.ps1            平台档案（命名空间/资源差异）
+│  ├─ new-manifest.ps1         按目标平台生成清单（-Platform win10|win81|win8|win8rp；末尾带平台标记）
+│  ├─ platforms.ps1            平台档案（命名空间/OS 声明/资源/WinJS/标记，单一事实来源）
 │  ├─ arch.ps1                 宿主架构检测（32 位进程→x86 / 64 位→x64）与 signtool 定位
 │  ├─ project.json             项目参数（平台/身份/版本）——脚本与 GUI 共用
 │  ├─ gui.ps1                  WPF 图形控制台（参数、生成、注册、打包、签名一键）
-│  ├─ get-winjs.ps1            从框架包提取 WinJS 1.0 库到 src\WinJS（可选的“内置拷贝”方案）
-│  ├─ check-80compat.ps1       Win8.0（IE10 内核）兼容性静态检查
-│  ├─ build-for-80.ps1         一键构建 8.0 目标包（win8 清单+共用页/BOM 检查+兼容检查+纯 PowerShell pack.ps1(classic)+signtool 签名+自校验，不打 PRI，不用 makeappx）
-│  ├─ install-on-80.ps1        在真 8.0 机器上运行的安装脚本（证书→许可证→安装→日志）
-│  ├─ deploy-remote.ps1        部署到真 8.0 机器/VM 做最终运行验证（WinRM）
+│  ├─ winjs.ps1                官方 WinJS 框架包校验/已装版本查询/依赖安装辅助（PS3 兼容）
+│  ├─ get-winjs.ps1            校验 tools\WinJS\ 官方框架包（-Platform 选平台；-Install 安装缺失/过旧项）
+│  ├─ check-80compat.ps1       8.x（IE10/IE11 内核）兼容性静态检查（win8/win8rp/win81 构建自动执行）
+│  ├─ build-signed.ps1         全平台统一一键构建（win10|win81|win8|win8rp → dist\<平台>\）：
+│  │                           共用页/BOM/清单校验 + 8.x 兼容检查 + 纯 PowerShell pack.ps1(classic)
+│  │                           + signtool 签名 + 包内自检 + 交付目录（含通用 install/dump-logs/测试指引）
+│  │                           + 声明 WinJS 依赖时校验官方包并复制到 dist\<平台>\deps\
+│  ├─ install.ps1              通用安装脚本（随 dist\<平台>\ 分发；证书→许可证→按清单 PackageDependency
+│  │                           检查/安装 deps\ 官方框架包→卸载旧包→安装→失败日志）
+│  ├─ dump-logs.ps1            通用诊断日志导出（随 dist\<平台>\ 分发；输出桌面 novs-diag.txt）
+│  ├─ test-guide-template.txt  测试指引模板（由 build-signed.ps1 填充平台字段并追加末尾平台标记）
+│  ├─ deploy-remote.ps1        WinRM 远程部署到目标机（实验；未在本环境实测）
 │  ├─ make-icons.ps1           GDI+ 生成全平台资源并集（30/44/150/50 + 620x300 启动屏）
 │  ├─ register.ps1             loose register（核心部署步骤）
 │  ├─ start.ps1                通过 AUMID 启动
@@ -90,9 +101,13 @@ js-uwp-novs/
 │  ├─ pack.ps1                 纯 PowerShell 打包 .appx（手写 ZIP；默认 classic，signtool 可签名）
 │  ├─ sign.ps1                 证书生成/导出/查找 signtool/签名/信任/安装（-FetchSigntool 铺 x64+x86）
 │  ├─ import_vs.ps1            接手 VS 工程（package.appxmanifest → AppxManifest.xml）
+│  ├─ WinJS/                   官方 WinJS 框架包（Microsoft 签名 .appx；仅应用使用 WinJS 时随 dist\<平台>\deps\ 携带）
 │  ├─ signtool/x64/ x86/       签名命令行（来自 nuget Microsoft.Windows.SDK.BuildTools；按宿主架构自选）
 │  └─ cert/                    dev.pfx / dev.cer（首次 sign.ps1 时生成）
-└─ dist/                      打包产物
+└─ dist/
+   ├─ win10/ win81/ win8/ win8rp/  各平台交付目录（appx、dev.cer、install.ps1、dump-logs.ps1、测试指引.txt；
+   │                             声明 WinJS 依赖时另有 deps\ 官方框架包）
+   └─ （历史版本包与截图）
 ```
 
 ## 4. 快速开始
@@ -104,8 +119,11 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 # 打开图形控制台（平台/身份参数、生成清单、注册、打包、签名都在里面）
 powershell -STA -ExecutionPolicy Bypass -File tools\gui.ps1
 
-# 或纯命令行：按目标平台生成清单（win10 | win81 | win8）
+# 或纯命令行：按目标平台生成清单（win10 | win81 | win8 | win8rp），末尾自动带平台标记
 powershell -ExecutionPolicy Bypass -File tools\new-manifest.ps1 -Platform win10
+
+# 全平台统一构建（生成带标记清单 → BOM/共用页/兼容检查 → 纯 PowerShell 打包 → 签名 → 自检 → dist\<平台>\）
+powershell -ExecutionPolicy Bypass -File tools\build-signed.ps1 -Platform win8rp
 
 # 生成图标（一次生成全平台并集，切换平台不缺图）
 powershell -ExecutionPolicy Bypass -File tools\make-icons.ps1
@@ -125,19 +143,30 @@ powershell -ExecutionPolicy Bypass -File tools\uninstall.ps1
 3. 纯界面/逻辑调试可以直接双击 `default.html` 在浏览器里跑（代码做了 UWP 能力探测降级），
    布局迭代连注册都不用。
 
-## 6. 打包与分发（三条路线）
+## 6. 打包与分发（统一主线 + 三条路线）
+
+全平台统一入口：`powershell -File tools\build-signed.ps1 -Platform win10|win81|win8|win8rp [-Version x.y.z.w] [-UseWinJS]`。
+产物固定输出到 `dist\<平台>\`：`NoVS.JSUWP.Demo_<版本>_neutral.appx`、`dev.cer`、`install.ps1`、
+`dump-logs.ps1`、`测试指引.txt`（清理该目录旧 `.appx` 与历史遗留文件；四平台目录互不覆盖）；
+仅当应用真的使用 WinJS（`-UseWinJS` 或 `project.json` 的 `useWinJS=true`）时，清单声明对应平台
+`PackageDependency`，校验 `tools\WinJS\` 官方框架包并把该 `.appx` 复制到 `dist\<平台>\deps\`；
+未启用时清单无 `PackageDependency`、交付目录不含 `deps\`（旧 `deps\` 会被清理）。
+Windows 8.0 / Win8 Release Preview 没有单独的构建入口或交付目录，只是 `-Platform` 的两个取值；
+win8 / win8rp / win81 自动经过 `check-80compat.ps1` 与 UTF-8 BOM 归一化，四平台统一经过共用页自检、
+清单校验（含末尾平台标记）、纯 PowerShell `pack.ps1` 打包、signtool 签名与包内逐项自检。
 
 | 路线 | 命令 | 适用 | 本机实测 |
 | --- | --- | --- | --- |
 | ① loose register | `register.ps1` | 日常开发 | ✅ 零依赖，改完即跑 |
 | ② 未签名 .appx | `pack.ps1` + `Add-AppxPackage -Path x.appx -AllowUnsigned` | 新系统分发测试 | ⚠️ `-AllowUnsigned` 存在但还要求发布者位于“未签名命名空间”（`CN=Unsigned`、`CN=Unsigned_0` 均被拒，准确值未破解） |
-| ③ 签名 .appx | `pack.ps1` → `sign.ps1 -Trust -Install` | 正式侧载分发 | ✅ `SignatureKind=Developer`，装入 WindowsApps 真机可跑 |
+| ③ 签名 .appx | `build-signed.ps1 -Platform <平台>`（底层 `pack.ps1` → `sign.ps1`） | 正式侧载分发 | ✅ `SignatureKind=Developer`，四平台包均能 `Add-AppxPackage -Path` 安装并启动 |
 
 签名路线细节：
 
 ```powershell
-powershell -File tools\pack.ps1                       # 出 dist\*.appx
-powershell -File tools\sign.ps1 -Trust -Install       # 造证书→签名→装入 TrustedPeople→安装
+powershell -File tools\build-signed.ps1 -Platform win10            # 一键：清单+BOM+检查+打包+签名+自检 → dist\win10\
+powershell -File tools\pack.ps1                                     # 只出未签名包到 dist\（按当前 src 清单）
+powershell -File tools\sign.ps1 -Out dist\win10 -Trust -Install     # 单独签名/信任/安装 dist\win10 最新包
 ```
 
 * `sign.ps1` 首次运行会创建自签名代码签名证书（当前用户存储），导出 `tools\cert\dev.pfx/.cer`；
@@ -148,45 +177,51 @@ powershell -File tools\sign.ps1 -Trust -Install       # 造证书→签名→装
   `sign.ps1 -FetchSigntool` 可重新下载并一次铺好两套（PS3 无 `Expand-Archive` 时自动退回 .NET
   `ZipFile` 解压）。这是全流程里唯一的外部 exe；没有它时，日常开发（路线①）完全不受影响。
   **打包始终是纯 PowerShell `pack.ps1`，不使用 makeappx。**
-* 打包结构：`pack.ps1` 默认 `classic`（传统 ZIP）——signtool 可识别并签名；`build-for-80.ps1`、
-  `build-signed.ps1` 与路线③都走它。2026-12-20 修复了 `pack.ps1` 里 `AppxBlockMap.xml` 与
+* 打包结构：`pack.ps1` 默认 `classic`（传统 ZIP）——signtool 可识别并签名；`build-signed.ps1`
+  与路线③都走它。2026-12-20 修复了 `pack.ps1` 里 `AppxBlockMap.xml` 与
   `[Content_Types].xml` 两个条目漏写 `Method = 8` 的 bug（压缩数据被标成 stored → 条目损坏，
   signtool 拒签 “not recognized”）；修复后本机实测：纯 PowerShell `classic` 包经 signtool 签名后，
-  **win8（2010 清单，6.2.1/6.2.1，无 PRI）、win81、win10 三种包均能 `Add-AppxPackage -Path` 安装并启动**
-  （SignatureKind=Developer、WWAHost 存活、boot-log 写入就绪行）。`win80` 结构仅留作对照（不可签名）。
+  **win8（2010 清单，6.2.1/6.2.1，无 PRI）、win8rp（2010 清单，6.2.0/6.2.0，无 PRI）、win81、win10
+  四种包均能 `Add-AppxPackage -Path` 安装并启动**（SignatureKind=Developer、WWAHost 存活、
+  boot-log 写入就绪行；1.2.8.0 / 1.2.9.0 实测，详见第 9/10 节）。`win80` 结构仅留作对照（不可签名）。
+* 交付目录 `dist\<平台>\` 是自包含的：把整个目录拷到目标机，管理员 PowerShell 运行
+  `.\install.ps1`（导入证书 → 检查开发者许可证 → 读取 appx 清单的 `PackageDependency`：已安装且版本满足则跳过，
+  缺失/过旧时先从本目录 `deps\` 安装随包携带的官方 WinJS 框架包 → 卸载同名旧包 → 安装最新 appx；失败自动打印部署日志）
+  即可；`.\dump-logs.ps1` 导出诊断日志到桌面 `novs-diag.txt`。`测试指引.txt` 内含该平台清单说明、
+  预期 UA、验收清单，文件末尾带 `# NOVS-PLATFORM: <平台>` 平台标记。若交付时带了 `deps\`，必须和 `install.ps1`
+  一起拷贝；缺失时 `install.ps1` 会明确报错并提示补拷（也可先用 `tools\get-winjs.ps1 -Install` 或手动安装官方框架包）。
 
 ### ia32 / x86（32 位）签名工具与开发环境
 
 * **自动选择**：`tools\arch.ps1` 的 `Get-NovsHostArch` 只看当前 PowerShell 进程位宽——
   `[IntPtr]::Size -eq 4`（真 32 位 Windows，或 x64 Windows 上从 `SysWOW64` 启动的 32 位 PowerShell）→ `x86`；
-  否则 → `x64`。`build-for-80.ps1` / `build-signed.ps1` / `sign.ps1` 都通过 `Find-NovsSigntool` 取
+  否则 → `x64`。`build-signed.ps1` / `sign.ps1` 都通过 `Find-NovsSigntool` 取
   `tools\signtool\<arch>\signtool.exe`（x64 宿主若 x64 版缺失会退回 x86；32 位宿主绝不选 x64）。
   `gui.ps1` 在 32 位进程里运行时同样落到 x86。
 * **打包部分没有任何外部 exe**：`pack.ps1` 是纯 PowerShell（手写 ZIP + `Add-Type` 内联 C# CRC32），
   在 x86 / x64 进程里都能跑，**不需要 makeappx**。因此 ia32 环境唯一要补的外部二进制就是 x86 版
   `signtool.exe`（已随仓库放在 `tools\signtool\x86\`）。
-* **在 32 位环境运行**：
+* **在 32 位环境运行**（任意平台都走同一个入口，只换 `-Platform`）：
   ```powershell
   # 真 32 位 Windows：直接用系统自带 PowerShell
-  powershell -ExecutionPolicy Bypass -File tools\build-for-80.ps1
+  powershell -ExecutionPolicy Bypass -File tools\build-signed.ps1 -Platform win8
   # x64 机器上模拟 ia32 进程（WoW64 的 32 位 PowerShell）：
   & "$env:WINDIR\SysWOW64\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass `
-      -File tools\build-for-80.ps1
+      -File tools\build-signed.ps1 -Platform win8rp
   ```
   输出首行会打印 `宿主架构：x86（打包：纯 PowerShell pack.ps1，不用 makeappx；签名：signtool x86 版）`，
   签名前打印 `签名工具：…\tools\signtool\x86\signtool.exe`，可直接核对选对了架构。
-* **实测（2026-12-20，本机 Server 2022 x64 上用 32 位 PowerShell 5.1：`[IntPtr]::Size=4`、
+* **实测（本机 Server 2022 x64 上用 32 位 PowerShell 5.1：`[IntPtr]::Size=4`、
   `PROCESSOR_ARCHITECTURE=x86`、`PROCESSOR_ARCHITEW6432=AMD64`）**：
-  - `build-for-80.ps1 -Version 1.2.7.0`：自动选 `tools\signtool\x86\signtool.exe`，纯 PowerShell classic
-    打包 + 签名 + 全项自检通过；产出的 `dist\for-win80\NoVS.JSUWP.Demo_1.2.7.0_neutral.appx`
-    （classic 结构，30601 字节）本机 `Add-AppxPackage -Path` 安装成功（SignatureKind=Developer, Status=Ok）、
-    启动后 WWAHost 存活、`boot-log.txt` 写入就绪行；
-  - `build-signed.ps1 -Platform win10` / `-Platform win81`：纯 PowerShell classic 打包 + x86 signtool 签名，
-    均 exit 0；win81 包（`dist\NoVS.JSUWP.Demo_1.2.7.0_neutral.appx`，classic，30365 字节）本机安装启动成功；
-  - `sign.ps1 -Package <未签名 classic 临时包>`：32 位 PowerShell 下显示
-    `宿主架构：x86（signtool：…\tools\signtool\x86\signtool.exe）` 并 `Successfully signed`（exit 0）；
-    64 位 PowerShell 下自动选 x64 同样成功；
-  - 64 位 `build-for-80.ps1` 回归通过（自动选 x64 signtool），并用其签名包安装启动验证。
+  - 2026-12-20（1.2.7.0 时期）：32 位 PowerShell 下自动选 `tools\signtool\x86\signtool.exe`，
+    win8 / win81 / win10 的纯 PowerShell classic 打包 + 签名 + 自检均通过，产物（现在的统一目录
+    对应 `dist\win8\`、`dist\win81\`、`dist\win10\`）本机安装启动成功；`sign.ps1 -Package`
+    在 32 位下选 x86、64 位下选 x64 均 `Successfully signed`；
+  - 2026-12-23（1.2.8.0 统一流程）：WOW64 32 位 PowerShell 运行
+    `build-signed.ps1 -Platform win8rp -Version 1.2.8.0`，自动选 `tools\signtool\x86\signtool.exe`，
+    带末尾平台标记的 6.2.0/6.2.0 清单 + classic 打包 + 签名 + 包内自检全部通过（exit 0），
+    产出 `dist\win8rp\NoVS.JSUWP.Demo_1.2.8.0_neutral.appx`（30552 字节），本机安装启动成功
+    （SignatureKind=Developer、Status=Ok、WWAHost 存活、boot-log 写入就绪行、UA 进入 6.2 兼容模式）。
 * **边界（如实说明）**：本机没有真 32 位 Windows，以上是在 x64 Windows 的 WOW64 32 位 PowerShell 里实跑
   x86 signtool 与脚本验证；未在真 ia32 OS / 真 Win8.0 x86 上实测。x86 signtool 来自现代 SDK
   BuildTools 10.0.28000.3231——若在真 Windows 8.0 RTM x86 上因系统 API 过新无法启动，可把可运行的
@@ -217,100 +252,193 @@ powershell -File tools\register.ps1 -Src "D:\path\to\MyApp" -Launch
 
 * 脚本把 VS 的 `package.appxmanifest` 烘焙成系统要的 `AppxManifest.xml`（就地生成，
   回 VS 时删掉即可）；`ms-resource:` 占位会被替换成 `-DisplayName` 字面量。
-* 工程里引用 `/WinJS/` 而目录没有 WinJS 时会给出警告：从
-  <https://github.com/winjs/winjs/releases> 取 WinJS 4.4 解压为 `工程\WinJS\`。
+* 工程页面引用本地 `/WinJS/`（内置拷贝）时给出迁移警告：请删除工程内 WinJS 拷贝，页面改用
+  框架引用（如 `//Microsoft.WinJS.1.0/js/base.js`；win81 为 `//Microsoft.WinJS.2.0/...`），
+  清单声明对应 `PackageDependency`，构建用 `tools\build-signed.ps1 -Platform <平台> -UseWinJS`
+  校验并携带 `tools\WinJS\` 官方包到 `dist\<平台>\deps\`。
 * 清单解析按**根命名空间自适应**（Win10 的 foundation/windows10 与 8.x 的 appx/2010/manifest 都能解析）。
 
-## 9. Windows 8 / 8.1 WinJS 适配
+## 9. 多平台适配（win10 / win81 / win8 / win8rp）与 WinJS
 
-**平台已参数化**：`tools\new-manifest.ps1 -Platform win81|win8`（或 GUI 的平台下拉框）会生成
-对应形状的清单（命名空间、VisualElements 属性、资源文件名、去掉 TargetDeviceFamily）；
-`tools\make-icons.ps1` 生成全平台资源并集，切换平台不缺图；所有脚本解析清单时按根命名空间
-自适应。机制层（loose register、手写 ZIP/块表、签名、AUMID 启动、事件日志）在 8.x 上是同一套
-App 模型，直接可用。
+**平台已参数化，且构建流程统一为一条主线**：
+`tools\new-manifest.ps1 -Platform win10|win81|win8|win8rp`（或 GUI 的平台下拉框）按
+`tools\platforms.ps1` 生成对应形状的清单；构建统一走 `tools\build-signed.ps1 -Platform <平台>`，
+输出目录统一为 `dist\<平台>\`（`NoVS.JSUWP.Demo_<版本>_neutral.appx`、`dev.cer`、`install.ps1`、
+`dump-logs.ps1`、`测试指引.txt`；声明 WinJS 依赖时另有 `deps\<官方框架包>.appx`）。Windows 8.0 / Windows 8 Release Preview 不再有独立的构建脚本、
+安装脚本或专用交付目录——它们只是 `-Platform` 的两个取值，与 win81 / win10 共用同一套清理残留、
+共用页自检、BOM 归一化、清单校验、8.x 兼容性检查、纯 PowerShell `pack.ps1`（classic 手写 ZIP，
+不用 makeappx）、signtool 签名（按宿主架构自动选 x64/x86）、包内逐项自检与交付目录生成。
+`tools\make-icons.ps1` 生成全平台资源并集，切换平台不缺图；所有脚本解析清单时按根命名空间自适应。
+
+**生成文件末尾的平台标记**：`new-manifest.ps1` 在每个平台生成的 `src\AppxManifest.xml` 末尾
+（`</Package>` 之后）写一行 `<!-- NOVS-PLATFORM: <平台> -->`；交付目录里的 `测试指引.txt`
+末尾写一行 `# NOVS-PLATFORM: <平台>`。`build-signed.ps1` 在生成清单后、打包签名后都会校验该标记
+（`Test-NovsPlatformMarker`），包内自检还会再次确认包内清单带正确标记。带末尾注释的清单已通过
+XML 解析、pack / signtool 签名与四平台本机安装激活验证（含 win8rp）；标记只是 XML 注释，不影响
+清单语义与部署。
+
+**四平台档案（`tools\platforms.ps1`，单一事实来源）**：
+
+| 项 | win10 | win81 | win8 | win8rp |
+| --- | --- | --- | --- | --- |
+| 目标系统 | Windows 10 / 11 / Server 2016+ | Windows 8.1（6.3.9600） | Windows 8.0 RTM（6.2.9200） | Windows 8 Release Preview（6.2.8400） |
+| 清单根命名空间 | `foundation/windows10` + `uap:` | `appx/2010/manifest` + `m2:`（2013） | `appx/2010/manifest` | `appx/2010/manifest` + `xmlns:build`（`IgnorableNamespaces="build"`） |
+| OS 声明 | `<TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.10240.0" MaxVersionTested="10.0.19045.0" />` | `<Prerequisites>` 6.3.0 / 6.3.0 | `<Prerequisites>` **6.2.1 / 6.2.1** | `<Prerequisites>` **6.2.0 / 6.2.0** |
+| Identity | 默认（`Name`/`Publisher`/`Version`） | 默认 | 默认 | 另带 `ProcessorArchitecture="neutral"` |
+| Properties | DisplayName / PublisherDisplayName / Logo | 同左 | 同左 | 同左 + `Description` |
+| VisualElements | `uap:VisualElements`：`Square150x150Logo` + `Square44x44Logo`，`uap:SplashScreen` | `m2:VisualElements`：`Square150x150Logo` + `Square30x30Logo`，`m2:SplashScreen` | `VisualElements`：`Logo`(150) + `SmallLogo`(30)，`DefaultTile`，`SplashScreen` | 同 win8（2010 版 `VisualElements`：`Logo`/`SmallLogo`/`DefaultTile`/`SplashScreen`） |
+| 图标引用 | 44 / 150 / StoreLogo(50) / SplashScreen(620×300) | 150 / 30 / StoreLogo(50) / SplashScreen | 150 / 30 / StoreLogo(50) / SplashScreen | 150 / 30 / StoreLogo(50) / SplashScreen |
+| `check-80compat.ps1` | 不强制（代码仍为 ES5 共用） | 强制（IE11 内核静态扫描） | 强制（IE10 内核静态扫描） | 强制（IE10 内核静态扫描） |
+| `-UseWinJS` 依赖（应用真的使用 WinJS 时） | `Microsoft.WinJS.1.0`（MinVersion `1.0.9200.20789`；UAP 依赖带 `Publisher`） | `Microsoft.WinJS.2.0`（`1.0.9600.17018`） | `Microsoft.WinJS.1.0`（`1.0.9200.20789`） | `Microsoft.WinJS.1.0.RC`（**`1.0.8377.0`**） |
+| 构建产物目录 | `dist\win10\` | `dist\win81\` | `dist\win8\` | `dist\win8rp\` |
+
+**WinJS 官方框架包（`tools\platforms.ps1` 的 `WinJSPackage` + `tools\WinJS\`，单一事实来源）**：
+
+| 平台 | `PackageDependency Name` | MinVersion（= 官方包 Version） | 随仓库官方包 `tools\WinJS\` | SHA256 |
+| --- | --- | --- | --- | --- |
+| win10 / win8 | `Microsoft.WinJS.1.0` | `1.0.9200.20789` | `Microsoft.WinJS.1.0_1.0.9200.20789_neutral__8wekyb3d8bbwe.appx` | `3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F` |
+| win81 | `Microsoft.WinJS.2.0` | `1.0.9600.17018` | `Microsoft.WinJS.2.0_1.0.9600.17018_neutral__8wekyb3d8bbwe.appx` | `550AE3BD8714F8237DC09AEDCED93E05EEF93EBBB096049BAB8CCEED060107D2` |
+| win8rp | `Microsoft.WinJS.1.0.RC` | `1.0.8377.0` | `Microsoft.WinJS.1.0.RC_1.0.8377.0_neutral__8wekyb3d8bbwe.appx` | `C0B7784F459BE8F0F717691415F604FBFA28E34867BF3C92564CE2F113045C81` |
+
+* 三个官方包均为 Microsoft 签名、`neutral` 架构、清单 `Framework=true`；清单发布者为
+  `CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US`。
+* **win10 的 UAP 清单 `PackageDependency` 必填 `Publisher`**（缺失会在部署时报 `0xC00CE020` 清单无效）；
+  win8 / win81 / win8rp（appx/2010 清单）只写 `Name` + `MinVersion`。
+* 默认 `tools\project.json` 为 `platform=win10`、`version=1.2.9.0`、`useWinJS=false`：本演示应用不使用 WinJS，
+  因此默认清单不声明依赖、交付目录不含 `deps\`。
+
+四平台共用唯一页面 `src\default.html`（1.2.4.0 起合并原 Win8.0 专用页，不再有专用页）：
+外链 `css/default.css` + `js/devconsole.js` + `js/main.js`，两个 `<script src>` 位于 `</body>` 前，
+无内联 `<script>`/内联事件。演进史：① 1.2.0.0 外链 `default.html` 把脚本放 `<head>`，真 8.0 机器
+“可安装、页面能打开，但 JavaScript 不运行”（用户实测）；② 1.2.1.0/1.2.2.0 把 CSS/JS 全部内联进
+生成的 `default-win8.html`，本机实测正常；③ 1.2.3.0 把 JS 拆出放 `</body>` 前（CSS 仍内联），
+本机实测正常；④ **1.2.4.0 起合并回 `default.html`**，Win8/8RP/8.1/10 全部共用同一页，
+`new-manifest.ps1` 四个平台模板的 `StartPage` 都是 `default.html`，统一构建脚本清理旧
+`default-win8.html` 并在包内自检确认旧页不存在、共用页无内联脚本。
 
 **关于 win8 模板的说明（含三次重要修正）**：最初的 win8 模板写了 `OSMinVersion 6.2.0`——
-但 `6.2.0` 不是任何已发布 Windows 的版本号（Win8 RTM 的正确声明是 **6.2.1**，来自本机安装的
+但 `6.2.0` 不是 Win8 RTM 的版本号（Win8 RTM 的正确声明是 **6.2.1**，来自本机安装的
 真实 WinJS 1.0 应用 `RECRUITCO.LTD.n..netforNEC` 的清单）。曾试过 `6.2.1 + OSMaxVersionTested 6.3.0`
-在本机现代内核算“注册并激活成功”，但**真 8.0 机器部署该包会报 `0x80073CF9/0x8007000D` 失败**（用户实测）——
-所以 win8 模板已改回纯 8.0 声明 **6.2.1/6.2.1**。**本机（Server 2022）可直接安装并激活纯 6.2.1/6.2.1
-的 win8 包**（1.2.1.0–1.2.4.0 实测，打包版与 loose register 均可）：宿主进入 Windows 8 兼容模式，运行时 UA 为
-`Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2; Trident/6.0; MSAppHost/1.0)`。此前“现代内核无法激活
-6.2.x（0x80040904）、本机只能拿 win81 代测”的结论基于旧包失败，已作废——**8.0 验证直接装 win8 包**
-（`dist\for-win80\...appx`，最新截图 `dist\screenshot-win80-1.2.7.0-1200.png`）；真 8.0 RTM 机器仍做最终确认
-（本机 1.2.1.0 内联页、1.2.3.0 JS 外链拆出、1.2.4.0 全平台合并共用页均已实测；真 8.0 上的结果待用户回传）。剩余的人工调整只有系统凭据（见下表）：
+在本机现代内核算“注册并激活成功”，但**真 8.0 机器部署该包会报 `0x80073CF9/0x8007000D` 失败**
+（用户实测）——所以 win8 模板已改回纯 8.0 声明 **6.2.1/6.2.1**。**本机（Server 2022）可直接安装
+并激活纯 6.2.1/6.2.1 的 win8 包**（1.2.1.0 起多次实测，打包版与 loose register 均可）：宿主进入
+Windows 8 兼容模式，运行时 UA 为 `Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2; Trident/6.0;
+MSAppHost/1.0)`。**8.0 验证直接装 win8 包**（`dist\win8\...appx`，最新截图
+`dist\screenshot-win8-1.2.9.0-default.png`、`dist\screenshot-win8rp-1.2.9.0-default.png` 等；
+1.2.9.0 四平台默认与 `-UseWinJS` 安装启动实测见 #30，1.2.8.0 见 #29）；真 8.0 RTM 机器
+仍做最终确认（真 8.0 上的结果待用户回传）。
 
-**WinJS 的真实用法（来自参照样本：本机可跑的 WinJS 1.0 应用）**：真实 8.x 应用**不内置**
-WinJS 库，而是两步——① 清单声明框架包依赖：
-`<Dependencies><PackageDependency Name="Microsoft.WinJS.1.0" MinVersion="1.0.9200.20498" /></Dependencies>`；
-② 页面里用**框架引用**（`//包名/...` 经包图解析到框架包）：
-`<script src="//Microsoft.WinJS.1.0/js/base.js"></script>`。8.1 应用对应
-**更高版本的 WinJS 2.0**（`Microsoft.WinJS.2.0` 框架包）——本机未装 2.0 框架，对 win81
-勾选 WinJS 依赖会收到“框架缺失”警告。工具链已参数化：`-UseWinJS`（或 GUI 勾选）按平台
-声明正确的框架（win8→1.0，win81→2.0）；`tools\get-winjs.ps1` 提供替代方案：把 WinJS 1.0
-库提取到 `src\WinJS` 作“内置拷贝”（不依赖框架包是否在目标机）。应用不用 WinJS 时
-不声明依赖（当前默认）。
+**Win8 Release Preview（win8rp）清单依据**：对照桌面 Win8 Release Preview 范例目录
+（`7f1bce75-9b93-40d6-9f00-cab9ab992ad6`）中的 `ATTServicesInc.ATTCommunicationManager_2.0.2.42`
+包：其构建 OS 为 `6.2.8400.0 (winmain_win8rc.120518-1423)`，清单使用
+`xmlns="http://schemas.microsoft.com/appx/2010/manifest"` +
+`xmlns:build="http://schemas.microsoft.com/developer/appx/2012/build" IgnorableNamespaces="build"`，
+`Identity` 带 `ProcessorArchitecture="neutral"`，`Properties` 含 `Description`，
+`<Prerequisites>` 为 **6.2.0 / 6.2.0**（区别于 win8 RTM 的 6.2.1 / 6.2.1），2010 版
+`VisualElements`（`Logo`/`SmallLogo`/`DefaultTile`/`SplashScreen`），`Resources` 为
+`<Resource Language="en-us" />`；范例的框架依赖为 `Microsoft.WinJS.1.0.RC` `1.0.8377.0`。
+本工具链 win8rp 模板逐项对照该范例：`new-manifest.ps1 -Platform win8rp` 生成上述 2010 + build
+清单（6.2.0/6.2.0、`ProcessorArchitecture="neutral"`、`Properties/Description`、无 PRI），
+`-UseWinJS` 时声明 `Microsoft.WinJS.1.0.RC` `1.0.8377.0`。范例包内另有 `resources.pri`、
+`StoreManifest.xml`、winmd/dll 及 WinJS RC 框架包；本演示应用不使用 WinJS、无 `ms-resource:`，
+按本工具链约定不带 PRI（与 win8 相同）。本机（Server 2022）已用
+`dist\win8rp\NoVS.JSUWP.Demo_1.2.9.0_neutral.appx`（默认无依赖）与 1.2.9.0 `-UseWinJS`
+变体（`Microsoft.WinJS.1.0.RC` `1.0.8377.0`）安装启动成功：宿主按 6.2 兼容模式运行，
+UA 与 win8 相同（`MSIE 10.0; Windows NT 6.2; Trident/6.0; MSAppHost/1.0`），页面地址
+`ms-appx:///novs.jsuwp.demo/default.html`，boot-log 写入就绪行（WinJS 变体加载框架成功）；
+**真 Win8RP（6.2.8400）机器不在本环境，最终部署/运行结果待真机确认**（若真机因无 PRI
+或 RC 框架差异拒装，按反馈再调整）。
 
-**“真 8.0 可用”的三层保障（宿主架构事实，含 1.2.4.0 实测修正）**：本机系统里只有现代
-`wwahost.exe`（10.0.20348.1）一个宿主二进制，但加载 6.2.1/6.2.1 清单时会**进入 Windows 8
-兼容模式**：1.2.1.0–1.2.4.0 win8 包实测安装、启动成功，运行时 UA 为 `MSIE 10.0; Windows NT 6.2;
-Trident/6.0; MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图居中显示
-（`-ms-view-state: snapped` 单栏规则生效）。因此 **8.0 目标直接在本机装 win8 包实测**，不必再拿
-win81 包代测；但宿主二进制不是 8.0 RTM 的 IE10，真 8.0 机器仍是最终确认。8.0 兼容验证分三层：
-① 静态扫描 `tools\check-80compat.ps1`（拦住 IE10 内核跑不了的语法/API，打包前把关）；
-② 8.0 形状清单 + 打包——执行入口：**`tools\build-for-80.ps1`**（单命令完成：win8 清单
-   StartPage=`default.html` + 共用页自检 + 全部 js/html/css 补 UTF-8 BOM + check-80compat +
-   纯 PowerShell `pack.ps1`（classic 手写 ZIP，不用 makeappx）+ signtool 签名 + 包内逐项自检，
-   产出 `dist\for-win80\`；GUI 的 ①/③ 与命令行构建会互相覆盖清单，
-   不要并行）。
-   * **全平台唯一页面 `src\default.html`（1.2.4.0 起合并，不再有 Win8.0 专用页）**：外链
-     `css/default.css` + `js/devconsole.js` + `js/main.js`，两个 `<script src>` 放在 `</body>` 前
-     （页面元素已存在，直接初始化，不依赖 DOMContentLoaded）；启动自检横幅 `#bootbar` 在 `<body>`
-     顶部，时钟初始化成功后由 `main.js` 隐藏（JS 未执行时一直显示）；页面内无任何内联 `<script>`
-     （Win10 本地上下文 CSP 禁内联脚本）。**演进史**：① 1.2.0.0 外链 `default.html` 把脚本放
-     `<head>`，真 8.0 机器“可安装、页面能打开，但 JavaScript 不运行”（用户实测）；② 1.2.1.0/1.2.2.0
-     把 CSS/JS 全部内联进生成的 `default-win8.html`，本机实测正常；③ 1.2.3.0 按用户要求把 JS 拆出
-     （CSS 仍内联在 `<style>`，JS 外链放 `</body>` 前），本机实测正常；④ **1.2.4.0 起合并回
-     `default.html`**——Win8/8.1/10 全部共用同一页（脚本放 `</body>` 前 + 外链 CSS/JS），
-     `new-manifest.ps1` 的 win8 模板也改为 `StartPage=default.html`，`build-for-80.ps1` 清理旧
-     `default-win8.html` 并在包内自检确认旧页不存在、共用页无内联脚本。**真 8.0 机器上合并版
-     是否运行待用户真机回传**（交付包 `dist\for-win80\NoVS.JSUWP.Demo_1.2.4.0_neutral.appx`）。
+**WinJS 的真实用法与官方框架包交付方案（1.2.9.0 起）**：真实 8.x 应用**不内置** WinJS 库，
+而是两步——① 清单声明框架包依赖：`<Dependencies><PackageDependency Name="Microsoft.WinJS.1.0" MinVersion="1.0.9200.20789" /></Dependencies>`
+（win10 UAP 另带 `Publisher`；win81 用 `Microsoft.WinJS.2.0` `1.0.9600.17018`；win8rp 用
+`Microsoft.WinJS.1.0.RC` `1.0.8377.0`）；② 页面里用**框架引用**（`//包名/...` 经包图解析到框架包）：
+`<script src="//Microsoft.WinJS.1.0/js/base.js"></script>`（win81 为 `//Microsoft.WinJS.2.0/...`，
+win8rp 为 `//Microsoft.WinJS.1.0.RC/...`）。工具链按如下方式支持，全部以 `tools\platforms.ps1` 的
+`WinJSPackage` 为单一事实来源：
+
+* **`tools\WinJS\` 固定携带官方框架包**（上表三枚，文件名与 SHA256 登记在平台档案；
+  `$WinJSOfficialPublisher` 统一定义发布者）。不联网抓取、不接受改名/重签/替换版本。
+* **`tools\get-winjs.ps1 [-Platform win10|win81|win8|win8rp] [-Install]`**：逐平台用
+  `Test-NovsWinJSPackage` 校验——文件存在、SHA256 与档案一致、包清单 Identity 的
+  Name/Version/Arch=neutral/Publisher、`Properties/Framework=true`、`AppxSignature.p7x` 存在、
+  （系统支持时）Authenticode 有效且签名者为 Microsoft；并显示本机已安装版本是否满足。
+  `-Install` 对缺失/过旧项执行 `Add-AppxPackage -Path` 安装（本机 loose 开发前可用）。
+  SHA256 用纯 .NET 实现（不依赖 PS4+ 的 `Get-FileHash`），Authenticode 先试 `-LiteralPath`，失败回退 `-FilePath`，
+  兼容 Windows 8 自带 PowerShell 3.0。
+* **`tools\build-signed.ps1 -Platform <平台> -UseWinJS [-Version x.y.z.w]`**：启用时先校验对应官方包
+  （失败即停），`new-manifest.ps1` 生成含 `PackageDependency` 的清单（`MinVersion` 必须等于官方包版本；
+  win10 带 `Publisher`），打包后把官方包复制到 `dist\<平台>\deps\` 并复核 SHA256。未启用时清单不含
+  `PackageDependency`、原有 `deps\` 会被删除。`-UseWinJS` 会把 `project.json` 的 `useWinJS` 写为 `true`，
+  `-UseWinJS:$false` 写为 `false`；不传则沿用 `project.json` 现有值。
+* **`tools\install.ps1`（随交付目录分发，PS3 兼容）**：读取 appx 内 `AppxManifest.xml` 的
+  `PackageDependency`；用 `Get-AppxPackage` 检查本机已装版本，已满足则跳过，未安装或过旧时在
+  脚本旁 `deps\`（`-DepsDir` 可覆盖）及 appx 所在目录的 `deps\` 中查找同名且版本 >= `MinVersion`
+  的官方 `.appx`，先用 `Add-AppxPackage -Path` 安装并验证满足，再卸载同名旧包、安装应用；
+  找不到匹配官方包时直接报错并提示整目录拷贝。清单没有 `PackageDependency` 时打印
+  `本应用清单未声明框架依赖（无 PackageDependency），跳过 WinJS 框架包检查。`
+* **本机 loose 开发与 `sign.ps1 -Install`**：`register.ps1` 与 `sign.ps1 -Install` 也会读取清单依赖，
+  缺失/过旧时从 `tools\WinJS\`（`sign.ps1` 优先包旁 `deps\`，再 `tools\WinJS\`）自动安装官方包。
+* **旧“提取框架包到 `src\WinJS` 内置拷贝”方案已废弃**：`src\WinJS` 不再随源码提交；
+  若 `default.html` 仍引用 `/WinJS/...`，`build-signed.ps1` 会报错要求改用框架引用；
+  页面无该引用时旧的 `src\WinJS` 会被清理；包内自检禁止出现 `WinJS/js/base.js`。
+  若页面引用 `//Microsoft.WinJS.*` 但 `useWinJS=false`，构建给出警告（清单不声明依赖，运行时会找不到框架）。
+* **真实边界**：应用不用 WinJS 时不应勾选/传 `-UseWinJS`；一旦声明依赖，目标机必须已有满足版本的框架包，
+  或交付目录同时携带 `deps\` 并由 `install.ps1` 安装。真 8.0 RTM / 真 Win8RP 上的框架包安装与加载结果仍需真机确认。
+
+**“真 8.0 / 8RP 可用”的三层保障（宿主架构事实，含 1.2.8.0 / 1.2.9.0 实测）**：本机系统里只有现代
+`wwahost.exe`（10.0.20348.1）一个宿主二进制，但加载 6.2.x 清单时会**进入 Windows 8 兼容模式**：
+win8 / win8rp 包实测安装、启动成功，运行时 UA 为 `MSIE 10.0; Windows NT 6.2; Trident/6.0;
+MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示（`-ms-view-state: snapped`
+单栏规则生效）。因此 **8.0 / 8RP 目标直接在本机装对应包实测**，不必再拿 win81 包代测；但宿主
+二进制不是 8.0/RP 的 IE10，真机仍是最终确认。验证分三层：
+
+① 静态扫描 `tools\check-80compat.ps1`（拦住 IE10/IE11 内核跑不了的语法/API；统一构建对
+   win81 / win8 / win8rp 自动执行，打包前把关）；
+② **全平台统一打包入口 `tools\build-signed.ps1 -Platform <平台>`**（单命令完成：回写 project.json 的 platform/version（传 `-UseWinJS` / `-UseWinJS:$false` 时写 useWinJS）→
+   启用 WinJS 时先校验对应官方包 → 清理残留 PRI/priconfig/旧 Win8 专用页/旧 `src\WinJS` 内置拷贝 → 共用页自检 → `new-manifest.ps1` 生成带末尾平台标记的清单 →
+   全部 js/html/css 补 UTF-8 BOM → 清单校验（命名空间/Prerequisites/平台标记/版本/StartPage/资源/WinJS 依赖与 `Publisher`）→
+   8.x 兼容性检查 → 纯 PowerShell `pack.ps1 -ZipStyle classic`（手写 ZIP，不用 makeappx）→
+   signtool 签名（x64/x86 按宿主架构自动选）→ 包内逐项自检（清单/平台标记/版本/关键文件/BOM/无 PRI/外链页/
+   禁止内置 `WinJS/js/base.js`/WinJS 依赖一致）→ 生成 `dist\<平台>\`：最新 appx、`dev.cer`、`install.ps1`、`dump-logs.ps1`、
+   带末尾平台标记的 `测试指引.txt`，声明 WinJS 依赖时同步 `deps\<官方包>.appx`（否则清理 `deps\`），清理该目录旧 `.appx` 与遗留旧脚本/旧指引）。
+   * 注意：**不打 resources.pri**——8.0 接受无 PRI 包（1.0.0.0 实测注册成功，1.2.8.0 / 1.2.9.0 四平台签名包
+     实测安装成功），而 makepri 28000 生成的 10.0 版 PRI 会被 8.0 拒绝（`0x80073B1F 未找到 ResourceMap`，
+     实测；`/pv 8.0`/`8.1` 也不被支持）；真 Win8RP 上无 PRI 是否可行尚未在 6.2.8400 真机验证。
    * 应用内控制台（devconsole）两个已知问题（回车求值误触“清空”按钮、`console.log` 行与相邻行文字
-     重叠）**已在 1.2.6.0 修复并复测**，根因/修复/验证见 `KNOWN-ISSUES.md`
-     （#1 回车默认按钮；#2 CSS 类名 `.dc-log` 容器与行类型同名冲突）。
-   * **1.2.7.0**：修复附录里的“写条日志”轮换失灵（`demoIndex` 只在 log 分支自增）；并在顶栏新增
-     “控制台”按钮（显示/隐藏 devconsole，`aria-pressed` 高亮；面板内“隐藏”后也能从顶栏重新打开）。
-   * 注意：**不打 resources.pri**——8.0 接受无 PRI 包（1.0.0.0 实测注册成功），而 makepri 28000
-     生成的 10.0 版 PRI 会被 8.0 拒绝（`0x80073B1F 未找到 ResourceMap`，实测；`/pv 8.0`/`8.1` 也
-     不被支持）。
-③ 验证：本机直接装 `dist\for-win80\*.appx` 实测（`install-on-80.ps1` 也可以直接在本机跑）+
-真 8.0 机器用 `install-on-80.ps1` 最终确认（`tools\deploy-remote.ps1 -ComputerName <8.0机器>`：
-WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测——本机无 8.0 系统）。
-④ 启动诊断（"装上但打不开/崩溃/JS 不运行"时）：应用内置 **boot log** 黑匣子
+     重叠）**已在 1.2.6.0 修复并复测**；1.2.7.0 修复“写条日志”轮换并新增顶栏“控制台”按钮；
+     根因/修复/验证见 `KNOWN-ISSUES.md`。
+   * GUI/命令行不要并行构建：它们共用 `project.json` 与 `src\AppxManifest.xml`，后写的覆盖前者。
+③ 验证：本机直接装 `dist\<平台>\*.appx` 实测（`dist\<平台>\install.ps1` 也可直接在本机跑）；
+   真机把对应的 `dist\<平台>\` 整个目录拷过去，管理员运行 `install.ps1` 做最终确认
+   （`tools\deploy-remote.ps1 -ComputerName <目标机> -Platform <平台>` 另提供 WinRM 远程打包→拷贝→安装→启动，
+   该脚本未在本环境实测——本机无 8.0/8RP 真机）。
+④ 启动诊断（“装上但打不开/崩溃/JS 不运行”时）：应用内置 **boot log** 黑匣子
    （`LocalState\boot-log.txt`，devconsole 就绪时写一行；右下角应用内控制台显示 console.* /
-   未捕获异常 / Promise 拒绝 / 表达式求值）；`dist\for-win80\dump-80-logs.ps1` 一键导出
-   TWinUI/AppModel/Application 全部相关事件 + boot-log 到桌面 8x-diag.txt；
-   `install-on-80.ps1` 安装失败时自动打印部署日志。
+   未捕获异常 / Promise 拒绝 / 表达式求值）；`dist\<平台>\dump-logs.ps1` 一键导出
+   TWinUI/AppModel/Application 全部相关事件 + boot-log 到桌面 `novs-diag.txt`；
+   `dist\<平台>\install.ps1` 安装失败时自动打印部署日志，且均为通用脚本（兼容 Win8 自带
+   PowerShell 3.0）。
 
-| 项 | Win10/Server 2022（本项目实测） | Windows 8.1 | Windows 8 |
+平台差异与运行注意：
+
+| 项 | Win10 / 11 / Server | Windows 8.1 | Windows 8.0 / 8 Release Preview |
 | --- | --- | --- | --- |
-| 清单根命名空间 | `.../manifest/foundation/windows10` + `uap:` | `.../appx/2010/manifest` + `m2:`（2013） | `.../appx/2010/manifest` |
-| 应用入口 | `<Application Id="App" StartPage="default.html">`（全平台共用页：外链 css + js，脚本在 `</body>` 前，无内联脚本） | 同左（与 Win10 完全相同） | 同左（1.2.4.0 起合并原 `default-win8.html` 专用页，与 8.1/10 完全相同） |
-| VisualElements | `uap:VisualElements`，`Square150x150Logo` + `Square44x44Logo` | `VisualElements`，`Square150x150Logo` + `Square30x30Logo` | `VisualElements`，`Logo`(150) + `SmallLogo`(30) |
-| TargetDeviceFamily | 必需 | **没有该元素，必须删掉**（8.x 靠清单本身限定） | 同左 |
-| 磁贴/锁屏资源 | 44/150/310x150 + scale-100/125/150/200 | 30/150/310x150 + scale-100/120/140/160/180 | 30/150/310x150 + scale-100/140/180 |
-| 渲染引擎 | Trident 系 | IE11 | IE10（ES5 以内最稳） |
+| 清单形状 | foundation/windows10 + uap | appx/2010 + m2（2013） | appx/2010（win8rp 另带 build 命名空间） |
 | loose register 语法 | `Add-AppxPackage -Path <清单> -Register` | `Add-AppxPackage -Register <清单>`（旧式，路径即参数值） | 同 8.1 |
-| 开发凭据 | 开发者模式开关（注册表即可） | **开发者许可证**：`Show-WindowsDeveloperLicenseRegistration` 注册（免费微软账户，约 30 天续期），`Get-WindowsDeveloperLicense` 验证 | 同 8.1 |
+| 开发凭据 | 开发者模式开关（注册表即可） | **开发者许可证**：`Show-WindowsDeveloperLicenseRegistration` 注册（免费微软账户，约 30 天续期），`Get-WindowsDeveloperLicense` 验证 | 同 8.1（install.ps1 会自动检查许可证） |
 | 签名证书 | `New-SelfSignedCertificate -Type Custom -TextExtension ...` | 参数集更老：退回 `-Type CodeSigningCert` | 同 8.1 |
-| WinJS | 可选（本项目直接弃用） | WinJS 2.0（系统模板）或 WinJS 4.x（放 `WinJS\` 目录随包携带） | WinJS 1.0 |
+| 渲染引擎 | Trident 系 | IE11 | IE10（ES5 以内最稳；Win8RP 同代 IE10 内核） |
+| WinJS（仅勾选时声明并随 `dist\<平台>\deps\` 携带对应官方框架包） | WinJS 1.0（`1.0.9200.20789`，UAP 依赖带 `Publisher`） | WinJS 2.0（`1.0.9600.17018`） | WinJS 1.0（`1.0.9200.20789`；win8rp 为 WinJS 1.0 RC `1.0.8377.0`） |
 
 `tools\` 里已内置的兼容：
 
 * `register.ps1`：`-Register` 参数形态自动探测（开关 vs 路径），并检查开发者许可证；
 * `sign.ps1`：`-Type Custom` 失败自动退回 `-Type CodeSigningCert`；
 * 全部解析清单的脚本：根命名空间自适应；
-* `pack.ps1` 与清单模式无关（它只打包目录），块表/内容类型格式三代通用。
+* `pack.ps1` 与清单模式无关（它只打包目录），块表/内容类型格式三代通用；
+* `install.ps1` / `dump-logs.ps1`：通用脚本，不区分平台（PowerShell 3.0 兼容写法，无 PS5 专有语法）；
+  `install.ps1` 会读取 appx 内清单的 `PackageDependency`，缺失/过旧时先从 `deps\` 安装官方框架包。
 
 迁移一个 8.1 WinJS 工程的清单要点（手改或由 `import_vs.ps1` 处理后微调）：
 
@@ -336,8 +464,10 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
 ```
 
 代码层注意：8.x 引擎是 IE10/11，坚持 ES5（本项目代码本就是 ES5）、避免 ES modules 与
-`fetch`（用 `WinJS.xhr` 或 `XMLHttpRequest`）；WinJS 从 GitHub release 拷进工程目录即可，
-不必装扩展 SDK。
+`fetch`（用 `WinJS.xhr` 或 `XMLHttpRequest`）。WinJS 不再拷进工程目录：页面用
+`//Microsoft.WinJS.*` 框架引用，清单声明对应 `PackageDependency`，构建时用
+`tools\build-signed.ps1 -Platform <平台> -UseWinJS` 校验官方包并让 `deps\` 随交付目录携带；
+不用 WinJS 的应用无需任何框架包、也不应声明依赖。
 
 ## 10. 踩坑全记录（全部本机实测）
 
@@ -382,7 +512,7 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
     也救不了；唯一可靠路径是先卸载再注册（用户数据按包族保留，不会丢）。
     `register.ps1` 已内置自动回退：重注册失败 → 卸载 → 再注册。
 14. **8.x 清单的必填差异**：`appx/2010/manifest` 架构要求 `<Prerequisites>`
-    （`OSMinVersion`/`OSMaxVersionTested`：8.0=6.2.1，8.1=6.3.0），缺了直接报
+    （`OSMinVersion`/`OSMaxVersionTested`：Win8.0 RTM=6.2.1，Win8RP=6.2.0，8.1=6.3.0），缺了直接报
     `0xC00CE012 内容不完整`；8.1 的 `VisualElements`/`SplashScreen` 在
     `m2:`（`appx/2013/manifest`）命名空间里。生成器已内置，此处留档。
 15. **Prerequisites 的版本决定校验架构代次（实测，1.2.2.0 修正）**：`MaxVersionTested=6.2.x`
@@ -391,32 +521,34 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
     对纯 `6.2.1/6.2.1` 的 win8 包**可安装、可激活、可运行**（1.2.1.0/1.2.2.0 实测，loose register
     也可；宿主进入 8.0 兼容模式，UA 为 `MSIE 10.0; Windows NT 6.2; Trident/6.0; MSAppHost/1.0`，
     窄于 1024 时按 320px snapped 显示）。此前记录的“`OSMinVersion=6.2.x` 激活失败 0x80040904、
-    本机只能切 win81 代测”来自旧包失败，已作废。win8 模板坚持纯 `6.2.1/6.2.1`；win81
+    本机只能切 win81 代测”来自旧包失败，已作废。win8 模板坚持纯 `6.2.1/6.2.1`；win8rp 模板对照
+    Win8 Release Preview 范例使用 `6.2.0/6.2.0`（Appx 2010 命名空间、无 m2: 字段）；win81
     （6.3.0/6.3.0）仍用于 8.1/外链页验证（UA 为 Windows NT 6.3 + MSAppHost/2.0）。
 16. **真 8.0 机器部署报 `0x80073CF9/0x8007000D`（数据无效）**（用户实测）：带
     `OSMaxVersionTested 6.3.0` 的包在 8.0 部署栈上打不开——8.0 目标必须用纯
-    `6.2.1/6.2.1` 清单（win8 模板已改回），并配合 `install-on-80.ps1`
-    （导入证书→开发者许可证检查→安装，失败自动附 `Get-AppxLog` 诊断）。
+    `6.2.1/6.2.1` 清单（win8 模板已改回），并配合通用 `install.ps1`（构建后随
+    `dist\win8\` 交付：导入证书→开发者许可证检查→卸载旧包→安装，失败自动附 `Get-AppxLog` 诊断）。
     另注意：8.0 时代的 VS 工程都带 `resources.pri`（makepri 生成）——若 8.0 日志提示
     PRI 相关错误，需要在装有 SDK 的机器上 `makepri` 一次（全流程唯一绕不开的官方工具）。
 17. **“装上但打不开”（8.0 机器，用户实测）的根因：JS 字节码生成失败**。8.0 注册时给
     JS 预编译字节码，事件 543“无法为 2 JS 文件生成字节码”（正好是 devconsole.js/main.js）
     → 应用打不开。根因与 .ps1 坑同源：**无 BOM 的 UTF-8（含中文字符串）被按 ANSI 误读**，
-    字节流破坏字符串语法 → 编译失败。修复：build-for-80.ps1 给全部 js/html/css 补
+    字节流破坏字符串语法 → 编译失败。修复：`build-signed.ps1` 给全部平台 js/html/css 补
     UTF-8 BOM（已验证包内文件带 BOM）。
 18. **PRI 的最终结论**：① 8.0 **接受无 PRI 包**（1.0.0.0 无 PRI 在 8.0 注册成功，实测）；
     ② makepri 28000 生成的 10.0 版 PRI 反而被 8.0 拒绝（`0x80073B1F 未找到 ResourceMap`，
     实测；`/pv 8.0`/`8.1` 也不被 makepri 28000 支持）——**8.0 目标不要打 PRI**；
     ③ 教训：GUI 的 ①/③ 与命令行构建会互相覆盖 src\AppxManifest.xml（竞态曾把 UAP 清单
-    打进 8.0 包），8.0 构建统一走 `tools\build-for-80.ps1`（单命令：清理残留 PRI/priconfig/
-    WinJS → win8 清单 → 全部 js/html/css 补 BOM → check-80compat → 纯 PowerShell `pack.ps1`
-    classic 打包 → signtool 签名 → 逐项自校验包内清单/版本/关键文件/BOM/无 PRI）。
+    打进 8.0 包），全平台构建统一走 `tools\build-signed.ps1 -Platform <平台>`（单命令：清理残留
+    PRI/priconfig/旧页 → 目标平台清单（末尾带平台标记）→ 全部 js/html/css 补 BOM → 8.x 目标自动
+    check-80compat → 纯 PowerShell `pack.ps1` classic 打包 → signtool 签名 → 逐项自校验包内
+    清单/平台标记/版本/关键文件/BOM/无 PRI）。
     另：`makeappx` 已在 2026-12-20 完全退出工具链（打包只用 `pack.ps1`，见 #28）。
 19. **Win10 UWP 本地上下文 CSP 拦截内联脚本**：Win10 的 WWAHost 本地页有宿主 CSP
     （`script-src ms-appx: 'unsafe-eval' blob:`），页面里的内联 `<script>`、`onclick=` 内联事件
     全部被拦截且不执行，表现就是“页面打不开/不工作”。修复：页面统一拆成外链
     `css/default.css` + `js/devconsole.js` + `js/main.js`（无任何内联脚本/内联事件），
-    注册即工作；win81 与 win10 外链脚本实测正常（前提是 BOM 正确）。1.2.4.0 起 Win8.0/8.1/10
+    注册即工作；win81 与 win10 外链脚本实测正常（前提是 BOM 正确）。1.2.4.0 起 Win8.0/8RP/8.1/10
     全部共用这一份外链 `default.html`，演进见 #22/#23/#24。
 20. **布局改写为三栏响应式（并加固 IE10）**：原“最原先应用的三个纵向栏”布局改为
     宽屏（>=960）三栏并排、中屏（640–959）两栏（运行环境通栏）、窄屏（<=639）或 Windows 8
@@ -433,7 +565,7 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
       单块失败不影响其余功能；待办 localStorage 数据先校验为数组并清洗条目。
     - 本机另做了 1200/900/600/320px 四种宽度的无头浏览器布局验证（三栏/两栏+通栏/单栏，
       scrollWidth 等于视口宽、无横向溢出）。
-22. **Win8.0 包本机实测（1.2.2.0）**：直接安装 `dist\for-win80\NoVS.JSUWP.Demo_1.2.2.0_neutral.appx`
+22. **Win8.0 包本机实测（1.2.2.0）**：直接安装当时的 1.2.2.0 win8 包
     并启动——`default-win8.html` 内联页 JS 正常运行（时钟走字、待办增删勾 + localStorage 跨重启保留、
     写条日志、抛个异常被 onerror 捕获且应用不退出、控制台 `1+1`→`2`、重启(F5) 重载）；1200 宽三栏
     （`dist\screenshot-win80-1.2.2.0-1200.png`，该截图控制台存在已知重叠问题），窗口缩到 <1024 时宿主切
@@ -442,7 +574,7 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
     改为记录后 `return true` 吞掉默认终止处理，应用保持运行且控制台/boot-log 都有错误行（1.2.2.0
     内联页版本显示 `default-win8.html:565:9` 文件行号列号；1.2.3.0 外链后为 `js/main.js:72:9`）。
     另：8.1 格式包实机截图 `dist\screenshot-win81.png`（1.2.2.0 时期）。
-23. **Win8.0 包 JS 从 HTML 拆出（1.2.3.0，按用户要求先试）**：`build-for-80.ps1` 生成的
+23. **Win8.0 包 JS 从 HTML 拆出（1.2.3.0，按用户要求先试）**：构建生成的
     `default-win8.html` 改为“CSS 内联（`<style>`）+ JS 外链（`js/devconsole.js`、`js/main.js`，
     `<script src>` 放在 `</body>` 前，不再放 `<head>`）”，`#bootbar` 自检逻辑移入 `main.js`；
     包内自检强制 default-win8.html 不含任何内联 `<script>`、不含外链样式。本机安装 1.2.3.0
@@ -456,10 +588,10 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
     - **真 8.0 机器结果待用户回传**（1.2.0.0 外链 `<head>` 版不运行；1.2.3.0 改到 `</body>` 前，
       是否解决待验证）。控制台两个已知问题（回车误触“清空”、换行重叠）见 `KNOWN-ISSUES.md`。
 24. **合并 Win8 专用页（1.2.4.0，按用户决定）**：既然 1.2.3.0 已把 JS 拆出，不再区分
-    `default-win8.html` 与 `default.html`——删除专用页及生成逻辑，Win8.0/8.1/10 全部共用唯一的
+    `default-win8.html` 与 `default.html`——删除专用页及生成逻辑，Win8.0/8RP/8.1/10 全部共用唯一的
     `src\default.html`（外链 `css/default.css` + `js/devconsole.js` + `js/main.js`，脚本位于
     `</body>` 前；`#bootbar` 启动自检横幅保留在共用页顶部，时钟初始化后隐藏；无内联脚本）。
-    `new-manifest.ps1` 的 win8 模板 `StartPage` 改为 `default.html`；`build-for-80.ps1` 不再生成
+    `new-manifest.ps1` 的 win8 模板 `StartPage` 改为 `default.html`；统一构建入口不再生成
     页面，改为清理旧 `default-win8.html` + 共用页自检（脚本位置/顺序/无内联）+ 包内自检强制
     `default-win8.html` 不存在。本机实测 1.2.4.0：
     - win8 包（6.2.1/6.2.1，无 PRI，30381B）：安装启动正常，`StartPage=default.html`，外部 CSS 生效
@@ -469,7 +601,7 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
     - win81 包（`dist\NoVS.JSUWP.Demo_1.2.4.0_neutral.appx`，6.3.0/6.3.0）同样启动正常（UA
       Windows NT 6.3 / Trident 7.0 / MSAppHost 2.0，boot-log/时钟正常）；
     - 控制台两个已知问题在 1.2.4.0 仍复现（代码未动），见 `KNOWN-ISSUES.md`；真 8.0 机器上的结果
-      待用户回传（交付包 `dist\for-win80\NoVS.JSUWP.Demo_1.2.4.0_neutral.appx`）。
+      待用户回传（当时交付的 1.2.4.0 win8 包）。
 25. **devconsole 回车求值误触“清空”按钮（1.2.5.0 修复，1.2.6.0 复测）**：输入框不在 `<form>` 内，
     回车 keydown 没有 `preventDefault()`，IE10 兼容宿主执行隐式默认按钮激活，点中了面板里第一个
     没写 `type="button"` 的按钮“清空”（`logArea.textContent = ''`）。修复：`keydown` 的 Enter 分支
@@ -509,9 +641,9 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
       `js/main.js:76:9`（历史版本 1.2.4.0–1.2.6.0 为 `js/main.js:71:9`）。
 28. **回归“不用 makeappx” + 补齐 ia32（x86）签名工具（2026-12-20）**
     - 背景：工具链原本的约定是“打包用纯 PowerShell `pack.ps1`，外部 exe 只允许 `signtool`”；此前
-      为了绕开 signtool 拒签，`build-for-80/build-signed` 曾改用 nuget 的 makeappx，`tools` 里也只有
-      x64 signtool。本次把 makeappx 完全移除：`tools\makeappx` 不随仓库分发，`build-for-80.ps1` /
-      `build-signed.ps1` 改回调用 `pack.ps1 -ZipStyle classic`，签名仍由 `signtool` 完成；另补
+      为了绕开 signtool 拒签，构建脚本曾改用 nuget 的 makeappx，`tools` 里也只有
+      x64 signtool。本次把 makeappx 完全移除：`tools\makeappx` 不随仓库分发，构建脚本
+      改回调用 `pack.ps1 -ZipStyle classic`，签名仍由 `signtool` 完成；另补
       `tools\signtool\x86\`（signtool.exe + 同架构 20 个 DLL，共 21 文件）使 32 位环境可用。
     - **关键纠错：classic 其实可以签名，之前是被 pack.ps1 的 bug 误伤**。`pack.ps1` 里
       `$bmObj`（AppxBlockMap.xml）与 `$ctObj`（[Content_Types].xml）两个对象漏写 `Method = 8`，
@@ -522,22 +654,118 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
       ZIP 自检通过，`classic` 可被 signtool x64/x86 正常签名（`Successfully signed`），
       `win80`（flags=8 描述符形态）仍被 signtool 拒签，仅留作结构对照。
     - **实测（纯 PowerShell classic + signtool，无 makeappx）**：
-      - win8 2010 清单（6.2.1/6.2.1，无 PRI）：`build-for-80.ps1` 64 位与 32 位 PowerShell 各构建一次
-        （分别用 signtool x64 / x86 签名），包均可 `Add-AppxPackage -Path` 安装（SignatureKind=Developer,
+      - win8 2010 清单（6.2.1/6.2.1，无 PRI）：win8 构建在 64 位与 32 位 PowerShell 各构建一次
+        （分别用 signtool x64 / x86 签名；现统一由 `build-signed.ps1 -Platform win8` 生成），
+        包均可 `Add-AppxPackage -Path` 安装（SignatureKind=Developer,
         Status=Ok），启动 WWAHost 存活、boot-log 写就绪行；
-      - win10（UAP）与 win81（appx/2010+m2）：`build-signed.ps1` 构建出 classic 签名包，win81 包
-        （`dist\NoVS.JSUWP.Demo_1.2.7.0_neutral.appx`）本机安装启动成功；win10 classic 签名包
-        在临时目录测试安装启动成功；
+      - win10（UAP）与 win81（appx/2010+m2）：`build-signed.ps1` 构建出 classic 签名包，
+        win81 包本机安装启动成功；win10 classic 签名包在临时目录测试安装启动成功；
       - `sign.ps1 -Package` 在 32 位 PowerShell 下自动选 `tools\signtool\x86\signtool.exe` 并签名成功，
         64 位下自动选 x64 成功。
     - **ia32 工具链实现**：新增 `tools\arch.ps1`（`Get-NovsHostArch`：`[IntPtr]::Size -eq 4` → x86；
-      `Find-NovsSigntool`：按架构取 `tools\signtool\<arch>\signtool.exe`）；`sign.ps1` /
-      `build-for-80.ps1` / `build-signed.ps1` 全部改为架构感知；`sign.ps1 -FetchSigntool` 现在同时铺好
+      `Find-NovsSigntool`：按架构取 `tools\signtool\<arch>\signtool.exe`）；`build-signed.ps1` /
+      `sign.ps1` 全部改为架构感知；`sign.ps1 -FetchSigntool` 现在同时铺好
       x64+x86 的 signtool（只复制 `signtool.exe` + `*.dll`），并用 PS3 可用的 `.NET ZipFile` 兜底解压。
       `gui.ps1` 的打包按钮标签同步去掉 makeappx 字样。`.sdk-ref` 只作历史参考，脚本不再引用它。
     - 真 32 位 OS / 真 Win8.0 x86 上尚未实测（本机仅在 x64 Windows 的 WOW64 32 位 PowerShell 中实跑
       x86 signtool 与脚本）；详见第 6 节 “ia32 / x86 签名工具与开发环境”。真 8.0 机器上 classic 结构
       的安装/运行仍待最终确认（历史 1.0.8.x classic 包曾在真 8.0 安装成功）。
+29. **1.2.8.0：统一全部平台流程 + 生成文件末尾平台标记 + Win8 Release Preview 支持（2026-12-23）**
+    - **统一流程**：所有平台只保留 `tools\build-signed.ps1 -Platform win10|win81|win8|win8rp` 一个构建入口，
+      输出统一到 `dist\<平台>\`（appx、dev.cer、install.ps1、dump-logs.ps1、测试指引.txt）。
+      Windows 8.0 / Win8RP 不再有独立构建脚本、独立安装/诊断脚本或专用交付目录；
+      `tools\install.ps1`、`tools\dump-logs.ps1` 为通用脚本（管理员检查、证书导入 TrustedPeople、
+      certutil 兜底、开发者许可证检查、卸载同名旧包、安装本目录最新 appx；失败自动输出
+      Get-AppxLog/TWinUI/AppModel 日志；dump 输出桌面 `novs-diag.txt`），兼容 Windows 8 自带
+      PowerShell 3.0（路径解析、Get-CimInstance 失败退回 Get-WmiObject、无 PS5 专有语法），
+      也覆盖 README / 使用说明书 / 测试指引 中描述的所有平台。
+    - **平台标记**：`new-manifest.ps1` 在生成的 `src\AppxManifest.xml` 末尾（`</Package>` 之后）追加
+      `<!-- NOVS-PLATFORM: <平台> -->`；`build-signed.ps1` 生成的 `测试指引.txt` 末尾追加
+      `# NOVS-PLATFORM: <平台>`；清单生成后、打包签名后与包内清单自检均校验该标记
+      （`Get-NovsXmlPlatformMarker`/`Test-NovsPlatformMarker`，定义在 `platforms.ps1`）。
+    - **Win8RP 支持**：`platforms.ps1` / `new-manifest.ps1` / `build-signed.ps1` / `gui.ps1` 新增
+      `win8rp`。清单对照桌面 Win8RP 范例（AT&T Communication Manager 2.0.2.42，OS
+      `6.2.8400.0 winmain_win8rc`）：`appx/2010/manifest` + `xmlns:build` +
+      `IgnorableNamespaces="build"`、`Prerequisites` 6.2.0/6.2.0、`Identity` 带
+      `ProcessorArchitecture="neutral"`、`Properties` 含 `Description`、2010 版 `VisualElements`
+      （Logo/SmallLogo/DefaultTile/SplashScreen）、`Resources/Resource Language="en-us"`、无 PRI；
+      `-UseWinJS` 时声明 `Microsoft.WinJS.1.0.RC` MinVersion `1.0.8377.0`。
+    - **实测（2026-12-23，本机 Server 2022 x64，PowerShell 5.1）**：`build-signed.ps1` 以 1.2.8.0
+      构建 win8rp / win8 / win81 / win10 全部 exit 0（共用页/BOM/清单/平台标记/8.x 兼容检查/包内自检
+      全过；包大小约 30 KB：win8 30591B、win8rp 30551B（x64 签名；另一次 x86 签名构建为 30552B）、
+      win81 30391B、win10 30324B；签名时间等差异会使字节数有 1–4 字节浮动）。用各 `dist\<平台>\install.ps1` 依次安装四个包均成功（Status=Ok、
+      SignatureKind=Developer），启动后 WWAHost 存活、`boot-log.txt` 均写入 devconsole 就绪行；
+      截图核对运行时 UA：win8 / win8rp 为 `MSIE 10.0; Windows NT 6.2; Trident/6.0; MSAppHost/1.0`，
+      win81 为 `Windows NT 6.3 ... Trident/7.0 ... MSAppHost/2.0`，win10 为 `Windows NT 10.0 ...
+      MSAppHost/3.0`；三栏布局、时钟、控制台正常（页面/JS 未改动）；页面地址
+      `ms-appx:///novs.jsuwp.demo/default.html`。WOW64 32 位 PowerShell 下
+      `build-signed.ps1 -Platform win8rp -Version 1.2.8.0` 自动选 x86 signtool 构建通过，
+      产出的 x86 签名包同样安装启动成功。
+    - **真机边界（如实说明）**：本机是 Server 2022 现代 `wwahost.exe` 在 6.2.x 清单下进入兼容模式，
+      不是 8.0 RTM / Win8RP 的 IE10 宿主。真 Windows 8.0 RTM 上共页外链版的最终验证、真 Windows 8
+      Release Preview（6.2.8400）上的首次验证（含无 PRI 清单是否被 RP 部署栈接受、WinJS RC 框架
+      依赖场景）仍需用户真机回传；`tools\deploy-remote.ps1` 未在本环境实测。
+30. **1.2.9.0：WinJS 改为随交付携带官方框架包（`deps\`）+ `install.ps1` 按需安装（2026-12-23）**
+    - **背景与决策**：真实 JS UWP 应用若使用 WinJS，惯例是页面用 `//Microsoft.WinJS.*/js/base.js`
+      框架引用、清单声明 `PackageDependency`，而不是把 WinJS 库拷进工程。旧版 `get-winjs.ps1`
+      “从已装框架包提取库文件到 `src\WinJS` 做内置拷贝”的方案已废弃（会伪造“无依赖”假象且与平台清单不符）。
+      现在应用不用 WinJS 时（默认 `useWinJS=false`）清单不声明依赖、交付目录无 `deps\`；
+      应用真的使用 WinJS 时由构建校验并携带微软官方 `.appx`，目标机缺失/过旧时 `install.ps1` 先自动安装。
+    - **官方包单一来源**：`tools\platforms.ps1` 顶部定义
+      `$WinJSOfficialPublisher = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'`，
+      每个平台 `WinJSPackage` 含 `Name/Version/File/Sha256/Publisher`：
+      win10/win8 → `Microsoft.WinJS.1.0` `1.0.9200.20789`（SHA256 `3A8E241DF7A176814262CC255B3A5336176969CEF08AD2C2726815AB6F4CF08F`）；
+      win81 → `Microsoft.WinJS.2.0` `1.0.9600.17018`（SHA256 `550AE3BD8714F8237DC09AEDCED93E05EEF93EBBB096049BAB8CCEED060107D2`）；
+      win8rp → `Microsoft.WinJS.1.0.RC` `1.0.8377.0`（SHA256 `C0B7784F459BE8F0F717691415F604FBFA28E34867BF3C92564CE2F113045C81`）。
+      三枚官方包固定放在 `tools\WinJS\`（均 Microsoft 签名、`neutral`、`Framework=true`）。
+    - **校验与获取**：新增 `tools\winjs.ps1`（`Get-NovsAppxManifestText` / `Get-NovsManifestDependencyList` /
+      `Get-NovsInstalledAppxVersion` / `Get-NovsFileSha256` / `Test-NovsWinJSPackage` /
+      `Find-NovsFrameworkPackageCandidate` / `Install-NovsFrameworkDependencies`）。
+      `Test-NovsWinJSPackage` 校验文件存在、SHA256 与档案一致、包清单 Identity
+      Name/Version/ProcessorArchitecture=neutral/Publisher、`Properties/Framework=true`、`AppxSignature.p7x` 存在、
+      系统支持时 Authenticode 有效且签名者与 Microsoft 发布者一致；SHA256 用 .NET 实现（不依赖 PS4+ 的
+      `Get-FileHash`，PS3 可用），`Get-AuthenticodeSignature` 先 `-LiteralPath` 失败回退 `-FilePath`。
+      `get-winjs.ps1` 逐平台列出校验结果与本机已安装版本，`-Install` 用 `Add-AppxPackage -Path` 安装缺失/过旧项。
+    - **清单与构建**：`new-manifest.ps1` 的 `MinVersion` 固定等于平台官方包版本；win10 的 UAP 清单
+      `PackageDependency` 追加 `Publisher`（缺 `Publisher` 的 UAP 清单部署会报 `0xC00CE020`，实测补齐后通过）；
+      `-WinJSMinVersion` 仅保留兼容，显式传入必须等于档案版本，否则报错。
+      `build-signed.ps1 -UseWinJS` 先校验官方包（失败即停），再生成依赖、自检清单依赖唯一且一致，打包签名后
+      复制官方包到 `dist\<平台>\deps\` 并复核 SHA256；未启用（且 `project.json` 的 `useWinJS=false`）时清单不得含
+      `PackageDependency`、清理旧 `deps\`，若页面仍引用 `//Microsoft.WinJS.*` 则警告；若残留 `src\WinJS` 且被
+      `/WinJS/` 引用会报错要求迁移，未被引用则自动清理；包内自检禁止出现 `WinJS/js/base.js`。
+      `project.json` 默认 `platform=win10`、`version=1.2.9.0`、`useWinJS=false`；`-UseWinJS` 回写 true，
+      `-UseWinJS:$false` 回写 false，不传沿用现有值。GUI 勾选框/提示同步该方案。
+    - **目标机安装**：`install.ps1` 自包含（不依赖 `winjs.ps1`），从 appx 内 `AppxManifest.xml` 解析
+      `PackageDependency`：`Get-AppxPackage` 查已装版本，已满足直接跳过；缺失/过旧则在 `-DepsDir`（默认脚本旁
+      `deps\`）与 appx 所在目录 `deps\` 中找同名且版本 >= `MinVersion` 的 `.appx`，`Add-AppxPackage -Path`
+      安装并验证满足后再继续安装应用；找不到则抛错并提示整目录拷贝或先装官方包；清单无依赖时打印
+      “未声明框架依赖（无 PackageDependency），跳过 WinJS 框架包检查”。`register.ps1`（loose）与
+      `sign.ps1 -Install` 同样在读清单依赖后按需从 `tools\WinJS\` / 包旁 `deps\` 安装；`import_vs.ps1`
+      遇到工程内 `/WinJS/` 给出迁移提示。
+    - **pwsh 7 回退修复**：PowerShell 7 下调用 `powershell.exe` 时，不能把 `@PSBoundParameters` 直接 splat 给
+      native 命令（switch 会被转成字符串，触发 `ParameterArgumentTransformationError`）。`get-winjs.ps1` /
+      `register.ps1` 改为显式拼接 `$fwd` 字符串/开关数组再 `& powershell.exe @fwd`（含 `-Platform`/`-Install`、
+      `-Src`/`-Launch`/`-AnyVersion`）；仅含字符串参数时 splat 可用。本机无 pwsh，未在真 pwsh 7 下运行，
+      仅按 sysnative 参数转发规则修复并做 PS 5.1 回归。
+    - **实测（2026-12-23，本机 Server 2022 x64，PowerShell 5.1）**：
+      - **默认交付（`useWinJS=false`）**：四平台 `build-signed.ps1 -Platform <平台> -Version 1.2.9.0` 全部 exit 0，
+        包约 30 KB（win10 30328B、win81 30392B、win8 30589B、win8rp 30555B），交付目录仅 appx/dev.cer/install.ps1/
+        dump-logs.ps1/测试指引.txt、无 `deps\`，包内清单无 `PackageDependency`；四平台分别执行 `dist\<平台>\install.ps1`
+        安装成功（Status=Ok、SignatureKind=Developer），均打印“未声明框架依赖（无 PackageDependency），跳过 WinJS
+        框架包检查”，启动后 WWAHost 存活、boot-log 仅写 devconsole 就绪行（不出现 WinJS 行），四平台截图
+        `dist\screenshot-<平台>-1.2.9.0-default.png`。
+      - **启用 WinJS（`-Platform <平台> -UseWinJS -Version 1.2.9.0`）**：四平台全部构建 exit 0，清单声明对应
+        `PackageDependency`（win10 含 `Publisher`），交付目录 `deps\` 携带对应官方包并复核 SHA256；四平台安装启动
+        成功，运行时页面通过 `//Microsoft.WinJS.*/js/base.js` 实际加载框架，应用内运行环境表显示
+        “WinJS 框架 已加载：WinJS.Promise.as 可用”，截图 `dist\screenshot-<平台>-1.2.9.0-winjs.png`。
+        **win81 自动安装分支实测**：先卸载本机 `Microsoft.WinJS.2.0`，执行 `dist\win81\install.ps1` 时脚本从
+        `deps\` 安装 `Microsoft.WinJS.2.0 1.0.9600.17018` 后再安装应用并启动成功；win10 补 `Publisher` 后重建清单
+        并安装启动成功（依赖已满足分支）；win8 / win8rp 的 WinJS 变体同样安装启动成功（本机已预装
+        `Microsoft.WinJS.1.0 1.0.9200.20789` / `1.0.8377.0`，走“已满足”分支）。
+      - **边界**：win10/win8/win8rp 的“目标机缺失/过旧 → install.ps1 从 deps\ 自动安装”分支未逐平台实测
+        （仅 win81 实测；三枚官方包在本机 `tools\get-winjs.ps1` 均显示 Valid 且已安装）；无真 Windows 8.0 RTM /
+        Win8RP 机器，真 8.0/8RP 上的框架包安装与 WinJS 页面加载待用户回传；无真 pwsh 7 环境。
+        `tools\*.ps1` AST 语法检查、BOM 全量检查、`check-80compat.ps1`、`gui.ps1 -SelfTest` 均通过。
 
 ## 11. 边界与不适用场景
 
@@ -550,6 +778,9 @@ WinRM 拷贝→信任证书→安装→启动；该脚本未在本环境实测�
   本工具链范围内（那已经不是 JS UWP 的“免编译”范畴）。
 * JS UWP 的代码在 appx 里**明文可见**（本来就是 zip 里的源文件），需要保密请自行压缩混淆
   （如 uglifyjs）后再打包——这反过来正是“无编译、改完即跑”的原因。
+* 应用使用 WinJS 时，本工具链只认可 `tools\platforms.ps1` 登记的三枚随仓库官方框架包（固定文件名/版本/
+  SHA256，不联网下载、不伪造替代包）；需要其他 WinJS 版本时必须自行提供对应微软官方签名包并同步更新
+  平台档案与清单，且目标机需能安装该框架包（Win8.0 RTM / Win8RP 真机上的框架安装结果仍待确认）。
 
 ## 12. 环境恢复 / 清理
 

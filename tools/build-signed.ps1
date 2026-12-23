@@ -1,51 +1,404 @@
 ﻿<#
 .SYNOPSIS
-  纯 PowerShell 打包 + signtool 签名（win81 / win10 目标）。
-  打包用 tools\pack.ps1（手写 ZIP，不用 makeappx）；签名用随仓库的双架构 signtool
-  （自动按宿主架构选 x64 / x86）。classic 结构的包可被 signtool 识别并签名；
-  本机实测 win8 / win81 / win10 的 classic 签名包均可安装并启动。
+  全平台统一的一键构建入口（win10 / win81 / win8 / win8rp）：
+  回写 project.json → 清理残留生成物 → 共用页 default.html 自检 →
+  new-manifest.ps1 生成带末尾平台标记的清单 → 全部 js/html/css 补 UTF-8 BOM →
+  清单校验 → 8.x 目标运行 check-80compat.ps1 → 纯 PowerShell pack.ps1（classic，不用 makeappx）→
+  signtool 签名（按宿主架构自动选 x64 / x86）→ 包内逐项自检（清单/平台标记/版本/BOM/无 PRI 等）→
+  产出 dist\<平台>\（含 appx、dev.cer、install.ps1、dump-logs.ps1、带平台标记的 测试指引.txt）。
+
+  Windows 8.0 / Win8RP 不再有单独构建流程：它们只是 -Platform 的两个取值，
+  与 win81 / win10 共用同一套打包、签名、自检与交付目录约定。
+.DESCRIPTION
+  8.x 目标（win81 / win8 / win8rp）必须无 resources.pri——8.0 接受无 PRI 包（实测），
+  而 makepri 28000 生成的 10.0 版 PRI 会被 8.0 拒绝（0x80073B1F“未找到 ResourceMap”，实测）。
+  8.x 目标同样必须给 js/html/css 补 UTF-8 BOM（注册期预编译 JS 字节码必需）。
 .EXAMPLE
   powershell -File tools\build-signed.ps1 -Platform win10
-  powershell -File tools\build-signed.ps1 -Platform win81 -Version 1.2.0.0
+  powershell -File tools\build-signed.ps1 -Platform win8 -Version 1.2.9.0
+  powershell -File tools\build-signed.ps1 -Platform win8rp -UseWinJS
+  # -UseWinJS：应用真的使用 WinJS 时声明框架包依赖 → 校验 tools\WinJS\ 官方包（身份/版本/SHA256/签名）
+  #            → 随交付目录复制到 dist\<平台>\deps\（install.ps1 在目标机缺失/过旧时先安装）
  #>
 param(
-  [ValidateSet('win10', 'win81')][string]$Platform = 'win10',
-  [string]$Version
+  # 不传则用 tools\project.json 的 platform；可选 win10 | win81 | win8 | win8rp
+  [ValidateSet('win10', 'win81', 'win8', 'win8rp')][string]$Platform,
+  # 不传则用 tools\project.json 的 version（GUI/命令行共用同一版本号，避免清单与文件名不一致）
+  [string]$Version,
+  # 应用真的使用 WinJS 时才声明框架包依赖（同时回写 project.json 的 useWinJS）
+  [switch]$UseWinJS
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Split-Path $PSScriptRoot -Parent   # 项目根
+$root = Split-Path $PSScriptRoot -Parent   # 项目根（js-uwp-novs）；$PSScriptRoot = tools
+. (Join-Path $PSScriptRoot 'platforms.ps1')
+. (Join-Path $PSScriptRoot 'winjs.ps1')     # WinJS 官方框架包校验/依赖辅助
 . (Join-Path $PSScriptRoot 'arch.ps1')     # Get-NovsHostArch / Find-NovsSigntool（x64 / ia32 双架构）
 $hostArch = Get-NovsHostArch               # 32 位 PowerShell/ia32 Windows → x86；64 位 → x64
-Write-Host ("宿主架构：{0}（打包：纯 PowerShell pack.ps1，不用 makeappx；签名：signtool {0} 版）" -f $hostArch)
 
-# 版本号缺省取 project.json；平台/版本回写 project.json，保持与清单一致
+# ---- 0) 平台/版本：缺省读 project.json，回写保持一致 ----
 $pjFile = Join-Path $PSScriptRoot 'project.json'
-$pj = Get-Content $pjFile -Raw -Encoding UTF8 | ConvertFrom-Json
-if (-not $Version) { $Version = [string]$pj.version }
+$pj = $null
+if (Test-Path $pjFile) { $pj = Get-Content $pjFile -Raw -Encoding UTF8 | ConvertFrom-Json }
+if (-not $Platform) {
+  if ($pj -and $pj.platform) { $Platform = [string]$pj.platform } else { $Platform = 'win10' }
+}
+if (-not $Platforms.Contains($Platform)) {
+  throw ("Platform 不合法：'{0}'（可选：{1}）" -f $Platform, (@($Platforms.Keys) -join ', '))
+}
+if (-not $Version) {
+  if ($pj -and $pj.version) { $Version = [string]$pj.version } else { $Version = '1.0.0.0' }
+}
 if ($Version -notmatch '^\d+(\.\d+){3}$') { throw "Version 不合法：'$Version'（四段数字，如 1.2.0.0）" }
+
+if (-not $pj) {
+  $pj = [pscustomobject]@{
+    platform = $Platform; name = 'NoVS.JSUWP.Demo'; publisher = 'CN=NoVS JS UWP Demo'
+    version = $Version; displayName = 'NoVS JS UWP Demo'; publisherDisplayName = 'Local Developer'
+    bg = '#1f2430'; useWinJS = $false
+  }
+}
 $pj.platform = $Platform
 $pj.version = $Version
+if ($PSBoundParameters.ContainsKey('UseWinJS')) {
+  $pj | Add-Member -NotePropertyName useWinJS -NotePropertyValue ([bool]$UseWinJS) -Force
+}
 $pj | ConvertTo-Json | Set-Content $pjFile -Encoding UTF8
+$useWinjsWanted = $false
+if ($pj.useWinJS) { $useWinjsWanted = [bool]$pj.useWinJS }
 
-& (Join-Path $root 'tools\new-manifest.ps1') -Platform $Platform -Version $Version | Out-Null
+$pf = $Platforms[$Platform]
+Write-Host ("宿主架构：{0}（打包：纯 PowerShell pack.ps1，不用 makeappx；签名：signtool {0} 版）" -f $hostArch)
+Write-Host ("目标平台：{0}（{1}）  版本：{2}" -f $Platform, $pf.Label, $Version)
 
-[xml]$m = Get-Content (Join-Path $root 'src\AppxManifest.xml') -Raw -Encoding UTF8
-$pkgName = $m.SelectSingleNode('//*[local-name()="Identity"]').Name
+# ---- 0b) WinJS 官方包校验（仅应用真的使用 WinJS 时）：早失败，避免产出缺依赖的包 ----
+$winjsMeta = $null
+$winjsPkgInfo = $null
+if ($useWinjsWanted) {
+  $winjsMeta = $pf.WinJSPackage
+  $winjsSrcPkg = Join-Path (Join-Path $PSScriptRoot 'WinJS') $winjsMeta.File
+  $winjsPkgInfo = Test-NovsWinJSPackage -Path $winjsSrcPkg -Meta $winjsMeta
+  $winjsSigText = if ($winjsPkgInfo.SignatureOk) { 'Valid（Microsoft Corporation）' } else { ('{0}（SHA256 锁定为官方原包）' -f $winjsPkgInfo.SignatureStatus) }
+  Write-Host ("  WinJS 官方包校验通过：{0} {1}（{2} 字节，SHA256 {3}，签名 {4}）" -f $winjsPkgInfo.Name, $winjsPkgInfo.Version, $winjsPkgInfo.Size, $winjsPkgInfo.Sha256, $winjsSigText)
+}
 
-$hv = Join-Path $root 'dist'
-New-Item -ItemType Directory -Force -Path $hv | Out-Null
-$appx = Join-Path $hv ('{0}_{1}_neutral.appx' -f $pkgName, $Version)
+$srcDir = Join-Path $root 'src'
+
+# ---- 1) 清理历史调试残留（全平台一致；8.x 包不得夹带 PRI / priconfig / 旧 Win8 专用页）----
+foreach ($stale in @('resources.pri', 'priconfig.xml', 'default-win8.html')) {
+  $p = Join-Path $srcDir $stale
+  if (Test-Path $p) {
+    Remove-Item $p -Force
+    Write-Host ("  清理残留/旧生成物：src\{0}" -f $stale)
+  }
+}
+$metaDir = Join-Path $srcDir 'microsoft.system.package.metadata'
+if (Test-Path $metaDir) { Remove-Item $metaDir -Recurse -Force }
+$staleWinJS = Join-Path $srcDir 'WinJS'
+$htmlNow = [System.IO.File]::ReadAllText((Join-Path $srcDir 'default.html'), [System.Text.Encoding]::UTF8)
+$htmlNowCheck = [regex]::Replace($htmlNow, '(?s)<!--.*?-->', '')
+if (Test-Path $staleWinJS) {
+  # 新方案不再把 WinJS 库拷进 src\WinJS；页面若还引用 /WinJS/ 内置拷贝路径则明确报错要求迁移。
+  if ($htmlNowCheck -match '/WinJS/') {
+    throw '检测到旧版内置拷贝：src\WinJS 仍被 default.html 引用（/WinJS/...）。该方式已废弃：请删除 src\WinJS，改用官方框架引用（//<PackageDependency Name>/js/base.js 等）并以 -UseWinJS 构建，官方包会自动放入 dist\<平台>\deps\。'
+  }
+  Remove-Item $staleWinJS -Recurse -Force
+  Write-Host '  清理旧版内置拷贝残留：src\WinJS（新方案改为随交付携带官方框架包）'
+}
+if (-not $useWinjsWanted -and $htmlNowCheck -match '//Microsoft\.WinJS\.') {
+  Write-Warning '页面引用了 WinJS 框架 URI（//Microsoft.WinJS...），但 project.json 的 useWinJS=false（且未传 -UseWinJS）：清单不会声明框架依赖，注册/安装会找不到 WinJS。'
+}
+if ($useWinjsWanted) {
+  # 仅提示不拦截：可能由外部脚本动态加载，但常规用法应在页面外链框架 URI（//包名/js/base.js）。
+  $winjsUriNeedle = '//' + [string]$winjsMeta.Name + '/'
+  $srcTexts = @($htmlNowCheck)
+  $srcTexts += @(Get-ChildItem $srcDir -Recurse -Include *.js -File | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName, [System.Text.Encoding]::UTF8) })
+  $winjsUriUsed = $false
+  foreach ($srcText in $srcTexts) {
+    if ($srcText -and $srcText.IndexOf($winjsUriNeedle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $winjsUriUsed = $true; break }
+  }
+  if (-not $winjsUriUsed) {
+    Write-Warning ("已启用 useWinJS（声明 {0} 依赖），但源码未检测到框架引用 {1}；仅当应用确实使用 WinJS 时才应声明依赖。" -f $winjsMeta.Name, $winjsUriNeedle)
+  }
+}
+
+# ---- 2) 全平台共用唯一的 src\default.html 自检（不依赖 / 不生成专用页）----
+# 页面要求：CSS 外链 css/default.css；JS 外链 js/devconsole.js + js/main.js，两个 <script src> 放在 </body> 前。
+# Win10 本地上下文 CSP 禁内联脚本，Win8 真机历史反馈外链放 <head> 不运行——所以统一放 </body> 前且全部外链。
+$sharedHtml = [System.IO.File]::ReadAllText((Join-Path $srcDir 'default.html'), [System.Text.Encoding]::UTF8)
+$sharedCheck = [regex]::Replace($sharedHtml, '(?s)<!--.*?-->', '')   # 注释可能含示例标签，检查前剔除
+foreach ($needTag in @(
+  '<link rel="stylesheet" href="css/default.css" />',
+  '<script src="js/devconsole.js"></script>',
+  '<script src="js/main.js"></script>',
+  'id="bootbar"',
+  'id="runtime-table"'
+)) {
+  if (-not $sharedCheck.Contains($needTag)) { throw ("共用页 default.html 缺少 {0}" -f $needTag) }
+}
+foreach ($sm in [regex]::Matches($sharedCheck, '<script\b[^>]*>')) {
+  if ($sm.Value -notmatch '\bsrc\s*=') { throw ("default.html 含内联脚本（应全部外链）：{0}" -f $sm.Value) }
+}
+$mainClose = $sharedCheck.IndexOf('</main>')
+$tagDev = $sharedCheck.IndexOf('<script src="js/devconsole.js"></script>')
+$tagMain = $sharedCheck.IndexOf('<script src="js/main.js"></script>')
+$bodyClose = $sharedCheck.IndexOf('</body>')
+if ($mainClose -lt 0 -or $tagDev -le $mainClose -or $tagMain -le $tagDev -or $bodyClose -le $tagMain) {
+  throw 'default.html 脚本顺序/位置不符：devconsole.js、main.js 必须依次放在 </main> 之后、</body> 之前'
+}
+Write-Host '  共用页检查通过：src\default.html（外链 css + js，脚本位于 </body> 前，无内联脚本）'
+
+# ---- 3) 生成清单（new-manifest.ps1 自带末尾平台标记）----
+$manifestPath = Join-Path $srcDir 'AppxManifest.xml'
+$nmArgs = @{ Platform = $Platform; Version = $Version; Out = $manifestPath }
+if ($useWinjsWanted) { $nmArgs.UseWinJS = $true }
+& (Join-Path $PSScriptRoot 'new-manifest.ps1') @nmArgs | Out-Null
+
+# ---- 4) BOM 归一化：8.0/8RP/8.1 注册时预编译 JS 字节码必需，统一给全部 js/html/css 补 UTF-8 BOM ----
+Get-ChildItem $srcDir -Recurse -Include *.js, *.html, *.css -File | ForEach-Object {
+  $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+  if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { return }
+  $new = New-Object byte[] ($bytes.Length + 3)
+  $new[0] = 0xEF; $new[1] = 0xBB; $new[2] = 0xBF
+  [Array]::Copy($bytes, 0, $new, 3, $bytes.Length)
+  [System.IO.File]::WriteAllBytes($_.FullName, $new)
+  Write-Host ("  BOM -> {0}" -f $_.FullName.Substring($srcDir.Length + 1))
+}
+
+# ---- 5) 校验生成的清单：命名空间 / Prerequisites / 平台标记 / 版本 / StartPage / 资源 ----
+$manRaw = [System.IO.File]::ReadAllText($manifestPath, [System.Text.Encoding]::UTF8)
+[xml]$m = $manRaw
+$rootNs = $m.DocumentElement.NamespaceURI
+if ($rootNs -ne $pf.Namespace) {
+  throw ("清单根命名空间错误：{0}（平台 {1} 应为 {2}）" -f $rootNs, $Platform, $pf.Namespace)
+}
+if (-not (Test-NovsPlatformMarker -Text $manRaw -Platform $Platform)) {
+  throw ("清单末尾平台标记缺失/不匹配：应为 {0}" -f (Get-NovsXmlPlatformMarker -Platform $Platform))
+}
+$idNode = $m.SelectSingleNode('//*[local-name()="Identity"]')
+$pkgName = [string]$idNode.Name
+$manVer = [string]$idNode.Version
+if (-not $pkgName) { throw '清单缺少 Identity/Name' }
+if ($manVer -ne $Version) { throw ("清单版本 {0} 与构建版本 {1} 不一致" -f $manVer, $Version) }
+$appNode = $m.SelectSingleNode('//*[local-name()="Application"]')
+if ([string]$appNode.StartPage -ne 'default.html') {
+  throw ("清单 StartPage 必须是共用页 default.html（当前 {0}）" -f $appNode.StartPage)
+}
+if ($pf.OsMin) {
+  $pre = $m.SelectSingleNode('//*[local-name()="Prerequisites"]')
+  if (-not $pre) { throw '8.x 清单缺少 Prerequisites' }
+  $minVer = [string]$pre.OSMinVersion
+  $maxVer = [string]$pre.OSMaxVersionTested
+  if ($minVer -ne $pf.OsMin -or $maxVer -ne $pf.OsMax) {
+    throw ("{0} 清单必须是 {1}/{2} 声明（当前 {3}/{4}）" -f $Platform, $pf.OsMin, $pf.OsMax, $minVer, $maxVer)
+  }
+  if ($Platform -eq 'win8rp') {
+    if ([string]$idNode.ProcessorArchitecture -ne 'neutral') { throw 'win8rp 清单 Identity 必须带 ProcessorArchitecture="neutral"（对照 RP 范例）' }
+    $descNode = $m.SelectSingleNode('//*[local-name()="Properties"]/*[local-name()="Description"]')
+    if (-not $descNode) { throw 'win8rp 清单 Properties 必须含 Description（对照 RP 范例）' }
+  }
+  Write-Host ("  清单校验 OK：{0} + OSMin={1} OSMax={2} + 末尾标记 {3}" -f $Platform, $minVer, $maxVer, (Get-NovsPlatformMarker -Platform $Platform))
+}
+else {
+  $tdf = $m.SelectSingleNode('//*[local-name()="TargetDeviceFamily"]')
+  if (-not $tdf) { throw 'win10 清单缺少 TargetDeviceFamily' }
+  Write-Host ("  清单校验 OK：{0} + TargetDeviceFamily={1} + 末尾标记 {2}" -f $Platform, [string]$tdf.Name, (Get-NovsPlatformMarker -Platform $Platform))
+}
+$imgDir = Join-Path $srcDir 'images'
+$missingAssets = @($pf.AssetFiles | Where-Object { -not (Test-Path (Join-Path $imgDir $_)) })
+if ($missingAssets.Count -gt 0) {
+  throw ("缺少清单引用的图标：{0}（先运行 tools\make-icons.ps1）" -f ($missingAssets -join ', '))
+}
+
+# ---- 5b) 校验清单里的 WinJS 依赖：启用时必须有且仅有对应平台的官方包依赖（MinVersion 来自平台档案）----
+$depNodes = @($m.SelectNodes('//*[local-name()="PackageDependency"]'))
+if ($useWinjsWanted) {
+  # win10 的 UAP 清单 PackageDependency 必填 Publisher（缺失会在部署时报 0xC00CE020）
+  $winDeps = @($depNodes | Where-Object {
+    $_.Name -eq $winjsMeta.Name -and $_.MinVersion -eq $winjsMeta.Version -and
+    ($Platform -ne 'win10' -or $_.Publisher -eq $winjsMeta.Publisher)
+  })
+  if ($winDeps.Count -ne 1) {
+    throw ("清单 WinJS 依赖不符：应为 {0} MinVersion={1}{2}（实际依赖：{3}）" -f $winjsMeta.Name, $winjsMeta.Version, $(if ($Platform -eq 'win10') { ' Publisher=' + $winjsMeta.Publisher } else { '' }), $(if ($depNodes.Count) { (@($depNodes | ForEach-Object { $_.Name + ' ' + $_.MinVersion + $(if ($_.Publisher) { ' Publisher=' + $_.Publisher } else { '' }) }) -join ', ') } else { '无' }))
+  }
+  Write-Host ("  清单 WinJS 依赖 OK：{0} >= {1}{2}（随包携带官方包 {3}）" -f $winjsMeta.Name, $winjsMeta.Version, $(if ($Platform -eq 'win10') { ' Publisher=Microsoft Corporation' } else { '' }), $winjsMeta.File)
+}
+else {
+  $winDeps = @($depNodes | Where-Object { $_.Name -like 'Microsoft.WinJS*' })
+  if ($winDeps.Count -gt 0) {
+    throw ("未启用 WinJS（useWinJS=false），但清单含 WinJS 依赖：{0}" -f (@($winDeps | ForEach-Object { $_.Name + ' ' + $_.MinVersion }) -join ', '))
+  }
+}
+
+# ---- 6) 8.x（IE10/IE11 内核）静态兼容性检查 ----
+if ($pf.CompatCheck) {
+  $global:LASTEXITCODE = 0
+  & (Join-Path $PSScriptRoot 'check-80compat.ps1') | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw ("8.x 兼容性静态检查失败（exit {0}）：请先修复上方列出的语法/API 再构建（check-80compat.ps1）" -f $LASTEXITCODE)
+  }
+  Write-Host '  8.x 兼容性静态检查通过（check-80compat.ps1）'
+}
+
+# ---- 7) 纯 PowerShell 打包（pack.ps1 手写 ZIP；classic 结构可被 signtool 识别并签名）----
+$outDir = Join-Path $root ("dist\" + $Platform)
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+$appx = Join-Path $outDir ('{0}_{1}_neutral.appx' -f $pkgName, $Version)
 if (Test-Path $appx) { Remove-Item $appx -Force }
-# 纯 PowerShell 打包（pack.ps1 手写 ZIP；classic 结构 signtool 可识别并签名）
-& (Join-Path $PSScriptRoot 'pack.ps1') -Src (Join-Path $root 'src') -Out $hv -ZipStyle classic
+& (Join-Path $PSScriptRoot 'pack.ps1') -Src $srcDir -Out $outDir -ZipStyle classic
 if (-not (Test-Path $appx)) { throw 'pack.ps1 未产出包文件' }
 
+# ---- 8) 签名（证书存在时；不存在会由 sign.ps1 首次生成）----
 $signtool = Find-NovsSigntool -Root $root -Arch $hostArch
 if (-not $signtool) { throw ("未找到 {0} 架构的 signtool（tools\signtool\{0}\signtool.exe）；可运行 tools\sign.ps1 -FetchSigntool 获取双架构工具" -f $hostArch) }
 Write-Host ("签名工具：{0}" -f $signtool)
-& $signtool sign /fd SHA256 `
-  /f (Join-Path $root 'tools\cert\dev.pfx') /p novs $appx 2>&1 | Select-Object -Last 1
+& $signtool sign /fd SHA256 /f (Join-Path $root 'tools\cert\dev.pfx') /p novs $appx 2>&1 | ForEach-Object { Write-Host ("  " + $_) }
 if ($LASTEXITCODE -ne 0) { throw ("signtool 失败，退出码 {0}" -f $LASTEXITCODE) }
 
-Write-Host ("构建完成（纯 PowerShell 打包 + signtool 签名）：{0}" -f $appx)
+# ---- 9) 包内逐项自检：清单/平台标记/版本/关键文件/BOM/无 PRI/共用页约束 ----
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($appx)
+try {
+  $map = @{}
+  foreach ($entry in $zip.Entries) { $map[$entry.FullName] = $entry }
+  foreach ($mustEntry in @('AppxManifest.xml', 'AppxBlockMap.xml', '[Content_Types].xml', 'AppxSignature.p7x')) {
+    if (-not $map.ContainsKey($mustEntry)) { throw ("包内缺少 {0}" -f $mustEntry) }
+  }
+  $sr = New-Object System.IO.StreamReader($map['AppxManifest.xml'].Open(), [System.Text.Encoding]::UTF8)
+  $pkgMani = $sr.ReadToEnd(); $sr.Dispose()
+  if (-not (Test-NovsPlatformMarker -Text $pkgMani -Platform $Platform)) {
+    throw ("包内清单末尾平台标记缺失/不匹配：应为 {0}" -f (Get-NovsXmlPlatformMarker -Platform $Platform))
+  }
+  [xml]$pm = $pkgMani
+  if ($pm.DocumentElement.NamespaceURI -ne $pf.Namespace) {
+    throw ("包内清单命名空间错误：{0}" -f $pm.DocumentElement.NamespaceURI)
+  }
+  $pidNode = $pm.SelectSingleNode('//*[local-name()="Identity"]')
+  if ([string]$pidNode.Version -ne $Version) { throw ("包内清单版本 {0} != {1}" -f $pidNode.Version, $Version) }
+  $papp = $pm.SelectSingleNode('//*[local-name()="Application"]')
+  if ([string]$papp.StartPage -ne 'default.html') {
+    throw ("包内清单 StartPage 不是共用页 default.html（当前 {0}）" -f $papp.StartPage)
+  }
+  if ($pf.OsMin) {
+    $ppre = $pm.SelectSingleNode('//*[local-name()="Prerequisites"]')
+    if ([string]$ppre.OSMinVersion -ne $pf.OsMin -or [string]$ppre.OSMaxVersionTested -ne $pf.OsMax) {
+      throw ("包内清单 Prerequisites 不是 {0}/{1}" -f $pf.OsMin, $pf.OsMax)
+    }
+  }
+  if ($map.ContainsKey('resources.pri') -or $map.ContainsKey('priconfig.xml')) {
+    throw '包内不允许包含 resources.pri / priconfig.xml（实测会破坏 8.0 部署）'
+  }
+  if ($map.ContainsKey('default-win8.html')) {
+    throw '包内不允许残留旧 Win8 专用页 default-win8.html（已合并到 default.html）'
+  }
+  if ($map.ContainsKey('WinJS/js/base.js')) {
+    throw '包内不允许包含旧式内置拷贝 WinJS/js/base.js：WinJS 应通过 PackageDependency 引用，由官方框架包提供'
+  }
+  $pkgDepNodes = @($pm.SelectNodes('//*[local-name()="PackageDependency"]'))
+  if ($useWinjsWanted) {
+    $pkgWinDeps = @($pkgDepNodes | Where-Object {
+      $_.Name -eq $winjsMeta.Name -and $_.MinVersion -eq $winjsMeta.Version -and
+      ($Platform -ne 'win10' -or $_.Publisher -eq $winjsMeta.Publisher)
+    })
+    if ($pkgWinDeps.Count -ne 1) {
+      throw ("包内清单缺少 {0} MinVersion={1}{2} 的 PackageDependency" -f $winjsMeta.Name, $winjsMeta.Version, $(if ($Platform -eq 'win10') { ' Publisher=' + $winjsMeta.Publisher } else { '' }))
+    }
+  }
+  else {
+    $pkgWinDeps = @($pkgDepNodes | Where-Object { $_.Name -like 'Microsoft.WinJS*' })
+    if ($pkgWinDeps.Count -gt 0) {
+      throw ("包内清单不应声明 WinJS 依赖（useWinJS=false）：{0}" -f (@($pkgWinDeps | ForEach-Object { $_.Name }) -join ', '))
+    }
+  }
+  foreach ($need in @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js')) {
+    if (-not $map.ContainsKey($need)) { throw ("包内缺少关键文件：{0}" -f $need) }
+  }
+  # 确认全平台共用的 default.html 符合外链页约束（Win10 CSP 禁内联脚本；Win8 外链位置要求）
+  $sr = New-Object System.IO.StreamReader($map['default.html'].Open(), [System.Text.Encoding]::UTF8)
+  $html = $sr.ReadToEnd(); $sr.Dispose()
+  $htmlCheck = [regex]::Replace($html, '(?s)<!--.*?-->', '')
+  foreach ($needle in @('css/default.css', 'js/devconsole.js', 'js/main.js', 'runtime-table', 'id="bootbar"')) {
+    if (-not $htmlCheck.Contains($needle)) { throw ("default.html 不符合外链页（缺少 {0}）" -f $needle) }
+  }
+  foreach ($sm in [regex]::Matches($htmlCheck, '<script\b[^>]*>')) {
+    if ($sm.Value -notmatch '\bsrc\s*=') { throw ("default.html 含内联脚本（CSP 会拦截）：{0}" -f $sm.Value) }
+  }
+  $cd = $htmlCheck.IndexOf('</main>')
+  $d1 = $htmlCheck.IndexOf('<script src="js/devconsole.js"></script>')
+  $d2 = $htmlCheck.IndexOf('<script src="js/main.js"></script>')
+  $be = $htmlCheck.IndexOf('</body>')
+  if ($cd -lt 0 -or $d1 -le $cd -or $d2 -le $d1 -or $be -le $d2) {
+    throw 'default.html 脚本位置不符：应在 </main> 之后、</body> 之前依次加载 devconsole.js、main.js'
+  }
+  foreach ($textEntry in @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js')) {
+    $st = $map[$textEntry].Open()
+    try {
+      $head = New-Object byte[] 3
+      $read = $st.Read($head, 0, 3)
+      if ($read -lt 3 -or $head[0] -ne 0xEF -or $head[1] -ne 0xBB -or $head[2] -ne 0xBF) {
+        throw ("包内 {0} 缺少 UTF-8 BOM（8.x 注册时会生成字节码失败）" -f $textEntry)
+      }
+    } finally { $st.Dispose() }
+  }
+} finally { $zip.Dispose() }
+Write-Host '  包内自检通过：清单/末尾平台标记/版本/BOM/无 PRI/外链页'
+
+# ---- 10) 交付目录：同步证书/官方 WinJS 依赖包/通用安装与诊断脚本/生成带平台标记的测试指引，清理旧包 ----
+$cerSrc = Join-Path $root 'tools\cert\dev.cer'
+if (Test-Path $cerSrc) { Copy-Item $cerSrc (Join-Path $outDir 'dev.cer') -Force }
+foreach ($toolFile in @('install.ps1', 'dump-logs.ps1')) {
+  $srcTool = Join-Path $PSScriptRoot $toolFile
+  if (-not (Test-Path $srcTool)) { throw ("缺少交付脚本：tools\{0}" -f $toolFile) }
+  Copy-Item $srcTool (Join-Path $outDir $toolFile) -Force
+}
+
+# 随包携带官方 WinJS 框架包：仅应用真的使用 WinJS 时放入 dist\<平台>\deps\（其余情况清掉旧 deps）
+$depsDir = Join-Path $outDir 'deps'
+if (Test-Path $depsDir) { Remove-Item $depsDir -Recurse -Force }
+if ($useWinjsWanted) {
+  New-Item -ItemType Directory -Force -Path $depsDir | Out-Null
+  $depsDest = Join-Path $depsDir $winjsMeta.File
+  Copy-Item $winjsPkgInfo.Path $depsDest -Force
+  $copiedInfo = Test-NovsWinJSPackage -Path $depsDest -Meta $winjsMeta
+  if ($copiedInfo.Sha256.ToUpperInvariant() -ne ([string]$winjsMeta.Sha256).ToUpperInvariant()) {
+    throw ("交付目录 deps 中的 WinJS 包 SHA256 不一致：{0}" -f $depsDest)
+  }
+  Write-Host ("  已同步官方 WinJS 框架包：dist\{0}\deps\{1}（SHA256 {2}）" -f $Platform, $winjsMeta.File, $copiedInfo.Sha256)
+}
+
+$tplPath = Join-Path $PSScriptRoot 'test-guide-template.txt'
+$guide = [System.IO.File]::ReadAllText($tplPath, [System.Text.Encoding]::UTF8)
+$buildNotes = (@($pf.BuildNotes | ForEach-Object { '  - ' + $_ }) -join "`r`n")
+$compatLine = if ($pf.CompatCheck) { '已运行通过 tools\check-80compat.ps1（IE10/IE11 内核不支持的语法/API 静态扫描）' } else { '该平台不强制运行 check-80compat.ps1（代码仍为 ES5 共用同一份源码）' }
+$winjsLine = if ($useWinjsWanted) { Get-NovsWinJSDependencyLine -Platform $Platform -Declared } else { Get-NovsWinJSDependencyLine -Platform $Platform }
+if ($useWinjsWanted) {
+  $depsLine = ("  deps\{0}`r`n      官方 WinJS 框架包 {1} {2}（Microsoft 签名 / neutral / Framework=true；SHA256 {3}）`r`n      install.ps1 在目标机未安装或版本过旧时先自动安装该包，再安装应用" -f $winjsMeta.File, $winjsMeta.Name, $winjsMeta.Version, $winjsMeta.Sha256)
+} else {
+  $depsLine = "  （本次未声明 WinJS 依赖，不含 deps\ 目录；勾选/传 -UseWinJS 时官方框架包会随 dist\<平台>\deps\ 携带）"
+}
+$guide = $guide.Replace('__PLATFORM__', $Platform)
+$guide = $guide.Replace('__LABEL__', $pf.Label)
+$guide = $guide.Replace('__VERSION__', $Version)
+$guide = $guide.Replace('__PACKAGE__', (Split-Path $appx -Leaf))
+$guide = $guide.Replace('__DEPS_LINE__', $depsLine)
+$guide = $guide.Replace('__MANIFEST_DESC__', $pf.ManifestDesc)
+$guide = $guide.Replace('__TARGET_OS__', $pf.TargetOs)
+$guide = $guide.Replace('__EXPECTED_UA__', $pf.ExpectedUA)
+$guide = $guide.Replace('__WINJS_LINE__', $winjsLine)
+$guide = $guide.Replace('__COMPAT_LINE__', $compatLine)
+$guide = $guide.Replace('__BUILD_NOTES__', $buildNotes)
+$guide = $guide.TrimEnd() + "`r`n" + (Get-NovsTextPlatformMarker -Platform $Platform) + "`r`n"
+if (-not (Test-NovsPlatformMarker -Text $guide -Platform $Platform -TextStyle)) {
+  throw '生成的 测试指引.txt 末尾平台标记缺失'
+}
+[System.IO.File]::WriteAllText((Join-Path $outDir '测试指引.txt'), $guide, (New-Object System.Text.UTF8Encoding($true)))
+
+Get-ChildItem $outDir -Filter '*.appx' | Where-Object { $_.FullName -ne $appx } | Remove-Item -Force
+foreach ($oldName in @('install-on-80.ps1', 'dump-80-logs.ps1', '测试指引-80.txt', 'screenshot-80.png')) {
+  $oldFile = Join-Path $outDir $oldName
+  if (Test-Path $oldFile) { Remove-Item $oldFile -Force }
+}
+
+Write-Host ("构建完成并自检通过：{0}（{1} 字节）" -f $appx, (Get-Item $appx).Length)
+$depsSummary = if ($useWinjsWanted) { ('deps\' + $winjsMeta.File) } else { '无 deps（未声明 WinJS）' }
+Write-Host ("交付目录：{0}（appx、{1}、dev.cer、install.ps1、dump-logs.ps1、测试指引.txt；末尾标记 {2}）" -f $outDir, $depsSummary, (Get-NovsPlatformMarker -Platform $Platform))

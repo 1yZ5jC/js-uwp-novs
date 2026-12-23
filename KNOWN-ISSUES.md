@@ -1,12 +1,16 @@
 # 已知问题（修复记录）
 
-> 记录时间：2026-12-20（本机 Win8 兼容模式 WWAHost / MSAppHost 1.0 实测）。
+> 记录时间：2026-12-20（本机 Win8 兼容模式 WWAHost / MSAppHost 1.0 实测）；2026-12-23 更新到 1.2.9.0。
 > 原计划：控制台的两个问题先记下、后续再修。**两个问题均已在 1.2.6.0 修复并复测通过**；
 > 附录里的演示轮换问题与控制台隐藏后无法重开的入口问题在 **1.2.7.0** 修复/新增。
-> 验证环境：本机（Server 2022）安装 `dist\for-win80\NoVS.JSUWP.Demo_<版本>_neutral.appx`
-> （appx/2010，6.2.1/6.2.1），宿主进入 8.0 兼容模式（UA `MSIE 10.0; Windows NT 6.2;
+> 验证环境：本机（Server 2022）用统一构建 `tools\build-signed.ps1` 生成的 1.2.9.0 四平台签名包，
+> 通过各 `dist\<平台>\install.ps1` 安装（win8：`dist\win8\`，appx/2010，6.2.1/6.2.1；win8rp：
+> `dist\win8rp\`，appx/2010 + build，6.2.0/6.2.0；win81：6.3.0/6.3.0；win10：UAP）。
+> win8 / win8rp 宿主进入 8.x 兼容模式（UA `MSIE 10.0; Windows NT 6.2;
 > Trident/6.0; MSAppHost/1.0`，视口 1200 × 900；缩到 616px 窗口时宿主切 320px snapped 单栏）；
-> 另在 win81 / win10 包上做了同样复测。
+> 另在 win81 / win10 包上做了同样复测。1.2.9.0 新增 WinJS 官方框架包方案（默认不声明依赖，
+> `-UseWinJS` 时校验并携带官方包到 `dist\<平台>\deps\`，`install.ps1` 按需先装）实测见第 7 节。
+> 历史截图见 `dist\screenshot-win80-1.2.7.0-*.png`、`dist\screenshot-*-1.2.8.0.png`。
 
 ## 1. devconsole 回车求值后，IE 默认行为点中“清空”按钮，控制台显示被清空 —— ✅ 已修复（1.2.6.0 复测通过）
 
@@ -128,3 +132,70 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
   `js/main.js:72:9`；1.2.4.0–1.2.6.0 实测为 `js/main.js:71:9`（列号来自引擎本身），可作外链 JS
   确实执行的证据。1.2.7.0 在 `main.js` 里加了轮换修复注释与顶栏控制台按钮绑定，`throw` 语句
   移到第 76 行，实测为 `@ js/main.js:76:9`（见 1.2.7.0 截图与 boot-log）。
+
+## 6. 1.2.8.0 回归记录（2026-12-23，四平台统一流程；历史）
+
+- 1.2.8.0 只改工具链与清单/交付流程（全平台统一 `build-signed.ps1`、生成文件末尾平台标记、
+  新增 `win8rp` 支持、通用 `install.ps1`/`dump-logs.ps1`），**未改 `src\default.html`、
+  `src\js\*`、`src\css\*`**。
+- 用统一入口构建 win8rp / win8 / win81 / win10 四个平台包（全部 exit 0：共用页 / BOM / 清单 /
+  平台标记 / 8.x 兼容检查 / 包内自检通过）；分别执行各 `dist\<平台>\install.ps1` 安装成功
+  （`Status=Ok`、`SignatureKind=Developer`），启动后 WWAHost 存活、`boot-log.txt` 写入
+  devconsole 就绪行，1200×900 下三栏布局、时钟、控制台正常（页面/JS 未改动）。
+- 运行时 UA 实测：win8 与 win8rp 均为 `Mozilla/5.0 (compatible; MSIE 10.0; Windows NT 6.2;
+  Trident/6.0; MSAppHost/1.0)`；win81 为 `Windows NT 6.3 ... Trident/7.0 ... MSAppHost/2.0`；
+  win10 为 `Windows NT 10.0 ... MSAppHost/3.0 ... Edge/18.20348`。页面地址均为
+  `ms-appx:///novs.jsuwp.demo/default.html`。
+- WOW64 32 位 PowerShell 下 `build-signed.ps1 -Platform win8rp -Version 1.2.8.0` 自动选 x86
+  signtool，构建与包内自检通过，产物同样安装启动成功。
+- **边界**：以上是本机 Server 2022 现代 `wwahost.exe` 在 6.2.x 清单下的兼容模式结果，不是真
+  Windows 8.0 RTM / 真 Windows 8 Release Preview（6.2.8400）的 IE10 宿主与部署栈。真机结果
+  （含可选的 `-UseWinJS` 场景与 PowerShell 3.0 执行 `install.ps1`/`dump-logs.ps1`）仍待用户
+  真机回传确认。
+
+## 7. 1.2.9.0 实测记录（2026-12-23，WinJS 官方框架包方案 + 默认无依赖交付）
+
+- **范围**：1.2.9.0 废弃“从框架包提取 WinJS 库到 `src\WinJS` 内置拷贝”的旧方案，改为
+  应用真的使用 WinJS 时清单声明对应官方 `PackageDependency`、构建校验 `tools\WinJS\` 官方包
+  并复制到 `dist\<平台>\deps\`、目标机 `install.ps1` 读取 appx 清单依赖并按需先安装框架包；
+  应用不用 WinJS（默认 `useWinJS=false`）时清单无依赖、交付目录无 `deps\`。
+  `src\default.html`、`src\js\main.js` 保持原始默认内容（无 WinJS 引用、无内联脚本）。
+- **默认交付实测（`tools\project.json`：`win10` / `1.2.9.0` / `useWinJS=false`）**：
+  `build-signed.ps1 -Platform <平台> -Version 1.2.9.0` 四平台（win10 / win81 / win8 / win8rp）
+  全部 exit 0；appx 约 30 KB（win10 30328B、win81 30392B、win8 30589B、win8rp 30555B），
+  包内清单无 `PackageDependency`、无 `WinJS/js/base.js`、无 `resources.pri`；
+  `dist\<平台>\` 仅 `NoVS.JSUWP.Demo_1.2.9.0_neutral.appx`、`dev.cer`、`install.ps1`、
+  `dump-logs.ps1`、`测试指引.txt`，无 `deps\`。四平台分别运行 `dist\<平台>\install.ps1`：
+  均打印“本应用清单未声明框架依赖（无 PackageDependency），跳过 WinJS 框架包检查。”
+  并安装成功（`Status=Ok`、`SignatureKind=Developer`）；启动后 WWAHost 存活、`boot-log.txt`
+  仅写入 devconsole 就绪行（不出现 WinJS 行）；截图
+  `dist\screenshot-<平台>-1.2.9.0-default.png`（win10 / win81 / win8 / win8rp）。
+- **`-UseWinJS` 实测**：四平台 `build-signed.ps1 -Platform <平台> -UseWinJS -Version 1.2.9.0`
+  全部 exit 0，清单声明对应平台官方 `PackageDependency`（win10/win8：`Microsoft.WinJS.1.0`
+  `MinVersion=1.0.9200.20789`；win81：`Microsoft.WinJS.2.0` `1.0.9600.17018`；win8rp：
+  `Microsoft.WinJS.1.0.RC` `1.0.8377.0`），win10 的 UAP 依赖带
+  `Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"`
+  （缺 `Publisher` 时部署报 `0xC00CE020`，补齐后重建通过）；交付目录 `deps\` 携带对应官方
+  `.appx` 并复核 SHA256；四平台安装启动成功，运行时页面经 `//Microsoft.WinJS.*/js/base.js`
+  框架引用实际加载框架，应用内运行环境表显示“WinJS 框架 已加载：WinJS.Promise.as 可用”；
+  截图 `dist\screenshot-<平台>-1.2.9.0-winjs.png`。
+- **自动安装框架包分支**：win81 实测先卸载本机 `Microsoft.WinJS.2.0`，随后运行
+  `dist\win81\install.ps1`，脚本从 `dist\win81\deps\` 安装 `Microsoft.WinJS.2.0 1.0.9600.17018`
+  并验证满足后再安装应用，启动成功；win10 / win8 / win8rp 的 `-UseWinJS` 测试时本机已预装
+  `Microsoft.WinJS.1.0` `1.0.9200.20789` / `Microsoft.WinJS.1.0` `1.0.8377.0`，走“依赖已满足”
+  分支（该三平台缺失/过旧时的自动安装分支未逐平台实测）。
+- **官方包校验**：`tools\get-winjs.ps1` 对三枚 `tools\WinJS\` 官方包输出 SHA256 与
+  `tools\platforms.ps1` 一致、包清单 Identity/Version/Arch=neutral/`Framework=True`/Publisher、
+  `AppxSignature.p7x` 与 Microsoft 签名 Valid；`-Install` 可安装缺失/过旧项。
+  `winjs.ps1` 的 SHA256 用纯 .NET 实现（不依赖 PS4+ `Get-FileHash`），
+  `Get-AuthenticodeSignature` 先 `-LiteralPath` 失败回退 `-FilePath`。
+- **pwsh 7 回退修复**：`get-winjs.ps1`、`register.ps1` 在 PowerShell 7 回退调用
+  `powershell.exe` 时改为显式拼接 `$fwd` 参数数组，避免 `@PSBoundParameters` 把 switch
+  转成字符串；本机无 pwsh 7，未在真 pwsh 7 下运行，仅经 PS 5.1 回归。
+- **工具链回归**：全量 BOM 检查（`tools\*.ps1`、`dist\<平台>\*.{ps1,txt}`、
+  `src\**\*.{js,html,css}`）通过；`tools\*.ps1` PowerShell AST 语法检查全部通过；
+  `check-80compat.ps1` 通过（4 个文件）；`gui.ps1 -SelfTest` 通过。
+- **边界**：无真 Windows 8.0 RTM / 真 Win8 Release Preview（6.2.8400）机器，真机上的
+  WinJS 1.0 / 1.0 RC 框架包安装与框架引用加载、无 PRI 清单接受度及 PS 3.0 运行
+  `install.ps1` / `dump-logs.ps1` / `get-winjs.ps1` 仍待用户真机回传；`deploy-remote.ps1`
+  未实测；无真 `pwsh` 7 环境。

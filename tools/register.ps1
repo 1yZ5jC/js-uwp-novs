@@ -6,6 +6,8 @@
   系统直接从源码目录读文件：不复制、不打包、不签名，改完代码重跑一次就生效。
   前提：开发者模式已开启（设置 → 更新和安全 → 开发者选项，或组策略/注册表
   HKLM\...\AppModelUnlock\AllowDevelopmentWithoutDevLicense = 1）。
+  清单声明了 WinJS 框架依赖（useWinJS=true）时，本脚本会自动检查本机框架版本，
+  缺失/过旧时从 tools\WinJS\ 安装随仓库携带的官方框架包（无需先装 SDK）。
  #>
 param(
   [string]$Src = (Join-Path $PSScriptRoot '..\src'),
@@ -14,10 +16,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'winjs.ps1')
 
 # Appx cmdlets 在 Windows PowerShell 里最齐全；pwsh 7 下自动转交
 if (-not (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) {
-  & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @PSBoundParameters
+  $fwd = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
+  if ($PSBoundParameters.ContainsKey('Src')) { $fwd += @('-Src', $Src) }
+  if ($Launch) { $fwd += '-Launch' }
+  if ($AnyVersion) { $fwd += '-AnyVersion' }
+  & powershell.exe @fwd
   exit $LASTEXITCODE
 }
 
@@ -31,18 +38,28 @@ $ns = New-Object System.Xml.XmlNamespaceManager($m.NameTable)
 $ns.AddNamespace('d', $m.DocumentElement.NamespaceURI)
 $pkgName = $m.SelectSingleNode('//d:Identity', $ns).Name
 
-# 8.x 清单在本机（Win10/Server 内核）也能注册并以对应兼容模式运行（1.2.1.0/1.2.2.0 实测）：
-# win81（6.3.0）→ Windows NT 6.3 / MSAppHost 2.0；win8（6.2.1/6.2.1）→ Windows NT 6.2 /
-# MSIE 10.0 / Trident 6.0 / MSAppHost 1.0。此前“6.2.x 无法激活（0x80040904）”来自旧包失败，已作废。
+# 8.x 清单在本机（Win10/Server 内核）也能注册并以对应兼容模式运行：
+# win81（6.3.0）→ Windows NT 6.3 / MSAppHost 2.0；win8（6.2.1/6.2.1）与 win8rp（6.2.0/6.2.0）→
+# Windows NT 6.2 / MSIE 10.0 / Trident 6.0 / MSAppHost 1.0。此前“6.2.x 无法激活（0x80040904）”来自旧包失败，已作废。
 if ($m.DocumentElement.NamespaceURI -eq 'http://schemas.microsoft.com/appx/2010/manifest') {
   $osMin = $m.SelectSingleNode('//*[local-name()="OSMinVersion"]', $ns)
   $osMax = $m.SelectSingleNode('//*[local-name()="OSMaxVersionTested"]', $ns)
   if ($osMin -and $osMin.InnerText -match '^6\.2' -and (-not $osMax -or $osMax.InnerText -notmatch '^6\.3')) {
-    Write-Host '提示：8.0 清单（6.2.x）——本机实测可按 Windows 8 兼容模式注册并运行。'
+    Write-Host '提示：8.0 / 8 Release Preview 清单（6.2.x）——本机实测可按 Windows 8 兼容模式注册并运行。'
   }
 }
 
 Write-Host "注册（loose register）：$manifest"
+
+# 清单声明的框架依赖（如 WinJS）：本机缺失/过旧时先安装 tools\WinJS\ 随仓库携带的官方包
+$deps = @(Get-NovsManifestDependencyList -ManifestPath $manifest)
+if ($deps.Count -gt 0) {
+  $depsDir = Join-Path $PSScriptRoot 'WinJS'
+  Install-NovsFrameworkDependencies -Dependencies $deps -DepsDir @($depsDir)
+}
+else {
+  Write-Host '清单未声明 WinJS 等框架依赖。'
+}
 
 # Windows 8/8.1 需要有效的开发者许可证（Win10+ 用开发者模式开关替代）
 if (Get-Command Get-WindowsDeveloperLicense -ErrorAction SilentlyContinue) {

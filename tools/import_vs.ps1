@@ -6,6 +6,8 @@
   Identity（VS 用模板 GUID + 签名主题）与 ms-resource: 字符串。本脚本在工程目录
   就地生成 AppxManifest.xml，工程目录随即变成“散装布局”，可直接
   register.ps1 -Src <工程目录> 注册运行；回到 VS 时删掉该文件即可。
+  WinJS 依赖不再使用工程内拷贝（/WinJS/），请在清单保留 PackageDependency 并在页面用
+  //Microsoft.WinJS.* 框架引用；本工具链构建时把官方包放进 dist\<平台>\deps\。
  #>
 param(
   [Parameter(Mandatory = $true)][string]$ProjectDir,
@@ -49,9 +51,15 @@ $m.Save($out)
 Write-Host "已生成 $out"
 Write-Host "下一步：powershell -File tools\register.ps1 -Src `"$ProjectDir`" -Launch"
 
-$winjsNeeded = @(Get-ChildItem $ProjectDir -Filter *.html -Recurse -ErrorAction SilentlyContinue |
-  Select-String -Pattern '/WinJS/' -List -ErrorAction SilentlyContinue)
-if ($winjsNeeded.Count -gt 0 -and -not (Test-Path (Join-Path $ProjectDir 'WinJS'))) {
-  Write-Warning '检测到代码引用 /WinJS/ 但工程目录里没有 WinJS：'
-  Write-Warning '从 https://github.com/winjs/winjs/releases 下载 4.4 版，解压成 工程\WinJS\js\base.js 等结构。'
+$htmlFiles = @(Get-ChildItem $ProjectDir -Filter *.html -Recurse -ErrorAction SilentlyContinue)
+$winjsLocal = @($htmlFiles | Select-String -Pattern '/WinJS/' -List -ErrorAction SilentlyContinue)
+if ($winjsLocal.Count -gt 0) {
+  Write-Warning '检测到页面引用本地 /WinJS/（内置拷贝）：本工具链已改用随官方包携带框架依赖的方案。'
+  Write-Warning '请删除工程内 WinJS 拷贝，页面改用框架引用（如 //Microsoft.WinJS.1.0/js/base.js、win81 为 //Microsoft.WinJS.2.0/js/base.js），'
+  Write-Warning '清单声明对应 PackageDependency；用 tools\build-signed.ps1 -Platform <平台> -UseWinJS 构建会把官方包放入 dist\<平台>\deps\，install.ps1 缺失/过旧时先装。'
+}
+$winjsFramework = @($htmlFiles | Select-String -Pattern '//Microsoft\.WinJS\.' -List -ErrorAction SilentlyContinue)
+if ($winjsFramework.Count -gt 0) {
+  Write-Host '检测到页面使用 WinJS 框架引用（//Microsoft.WinJS.*）：请确认清单含对应 PackageDependency；'
+  Write-Host '用 tools\build-signed.ps1 -Platform <平台> -UseWinJS 构建可校验并携带官方框架包（tools\WinJS\ 已随仓库提供）。'
 }

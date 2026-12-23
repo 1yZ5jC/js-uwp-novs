@@ -21,7 +21,7 @@
     3) ZIP 结构（-ZipStyle 可覆盖；默认 classic）：
         - classic（默认；8.x 与 UAP 清单都用它）：传统 ZIP（v20、真实大小、无描述符、无 ZIP64）。
           **signtool 可识别并签名**；本机实测 win8(2010)/win81/win10(UAP) 的 classic 签名包
-          均可安装并启动（win8 用 6.2.1/6.2.1 清单、无 PRI）。build-for-80/build-signed 用它。
+          均可安装并启动（win8 用 6.2.1/6.2.1 清单、无 PRI）。build-signed 用它。
         - win80（实验/结构对照，不用于交付）：逐字段镜像真 Win8.0 makeappx 包
           （黄金参照 = 用户提供的 RECRUITCO 原包）：vM/vN=45、flags=8、本地头 CRC/大小置零、
           数据后跟描述符（0x08074B50 + crc + csize + usize=0）、ZIP64 EOCD + locator + 全 FF EOCD。
@@ -39,8 +39,8 @@
          但 signtool(AppxSip) 直接拒签“file format ... not recognized”，解包工具也读不出这两个
          文件。补上 Method = 8 后 ZIP 自检通过、signtool 签名成功、Add-AppxPackage 安装运行正常。
     5) 8.0 机器实测：MaxVersionTested 6.3.0 的包在 8.0 部署栈报 0x8007000D——
-       8.0 目标必须用 6.2.1/6.2.1 清单（new-manifest.ps1 已固化）；打包统一走 classic，
-       配合同目录的 install-on-80.ps1 安装。
+       8.0 目标必须用 6.2.1/6.2.1 清单（Win8RP 对照范例用 6.2.0/6.2.0，new-manifest.ps1 已固化）；
+       打包统一走 classic，交付目录 dist\<平台>\ 由 build-signed.ps1 一键生成（含通用 install.ps1）。
  #>
 param(
   [string]$Src = (Join-Path $PSScriptRoot '..\src'),
@@ -384,4 +384,4 @@ if ($is80Manifest) { $nsLabel = 'appx/2010' }
 $sizeKb = [Math]::Round((Get-Item $zipPath).Length / 1KB, 1)
 Write-Host ("打包完成：{0}（{1} 个源码文件，{2} KB，ZIP 结构：{3}）" -f $zipPath, $ordered.Count, $sizeKb, $style)
 Write-Host ("清单代次：命名空间={0}  MaxVersionTested={1}  自动结构={2}" -f $nsLabel, $maxTested, $style)
-Write-Host '说明：8.0 目标的包请在 8.0 机器上用 tools\install-on-80.ps1 安装（先拷贝 dist\for-win80）。'
+Write-Host '说明：用 tools\build-signed.ps1 构建会把包、dev.cer、install.ps1、dump-logs.ps1 与测试指引统一放进 dist\<平台>\。'
