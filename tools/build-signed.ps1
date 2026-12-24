@@ -21,10 +21,16 @@
   powershell -File tools\build-signed.ps1 -Platform win8 -Version 1.2.9.0
   powershell -File tools\build-signed.ps1 -Platform win8rp -UseWinJS
   powershell -File tools\build-signed.ps1 -Platform win10 -Timestamp
+  powershell -File tools\build-signed.ps1 -Platform win10 -Capabilities confirmAppClose -MinVersion 10.0.15063.0
   # -UseWinJS：应用真的使用 WinJS 时声明框架包依赖（仅 win81/win8/win8rp）→ 校验 tools\WinJS\ 官方包
   #            （身份/版本/SHA256/签名）→ 随交付目录复制到 dist\<平台>\deps\（install.ps1 在目标机缺失/过旧时先安装）
   # -Timestamp：签名时用默认公开服务器（http://timestamp.digicert.com）副署 RFC 3161 时间戳；
   #             -TimestampServer <url> 可指定服务器（隐含启用）；不传则保持裸签名、不联网。
+  # -MinVersion：仅 win10；提升 TargetDeviceFamily MinVersion（写入 project.json 的 win10MinVersion 并传给 new-manifest.ps1）。
+  #             不传时读取 project.json 的 win10MinVersion；仍没有则用默认 10.0.10240.0。所选能力要求更高时构建会先提醒。
+  # -AllowInsiderDowngrade：仅 win10；Insider Preview 开发选项——解锁全部能力、MinVersion 可设 9841–26100（可上移
+  #             一个大版本到 Windows 11 新功能集 / 下探旧版 Technical Preview），并把能力最低版本不足改为
+  #             开发提醒（不要求提升）；同时写入 project.json 的 win10InsiderDowngrade。仅用于 Insider Preview 开发测试。
  #>
 param(
   # 不传则用 tools\project.json 的 platform；可选 win10 | win81 | win8 | win8rp
@@ -34,6 +40,16 @@ param(
   # 可选：本次构建覆盖发布者（Identity Publisher；不写回 project.json）。
   # 构建会按该发布者自动解析/生成匹配主题的签名证书（主题必须与发布者一致）。
   [string]$Publisher,
+  # 应用能力（权限）声明：能力名列表（可逗号分隔）；传参时覆盖 project.json 的 capabilities.<平台>。
+  # 不传则用 project.json（GUI 权限管理面板按平台写入）。名称必须在 tools\capabilities.ps1 目录内。
+  [string[]]$Capabilities,
+  # （仅 win10）提升 TargetDeviceFamily MinVersion（如 10.0.15063.0）；同时写入 project.json 的 win10MinVersion。
+  # 不传则读 project.json 的 win10MinVersion，再没有则用默认 10.0.10240.0。
+  [string]$MinVersion = '',
+  # （仅 win10）Insider Preview 开发选项：解锁全部能力、MinVersion 可设 9841–26100（下探旧预览构建 / 上移一个大版本），
+  # 并把“能力最低版本不足”改为开发提醒（不要求提升）；同时写入 project.json 的 win10InsiderDowngrade。
+  # 不传则沿用 project.json 的 win10InsiderDowngrade。仅用于面向较旧 Insider Preview 构建的开发测试。
+  [switch]$AllowInsiderDowngrade,
   # 应用真的使用 WinJS 时才声明框架包依赖（同时回写 project.json 的 useWinJS；仅 win81/win8/win8rp，win10 会报错）
   [switch]$UseWinJS,
   # 签名时通过公开时间戳服务器副署时间戳（不传则裸签名；显式传 -TimestampServer 也会启用）
@@ -45,6 +61,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent   # 项目根（js-uwp-novs）；$PSScriptRoot = tools
 . (Join-Path $PSScriptRoot 'platforms.ps1')
 . (Join-Path $PSScriptRoot 'winjs.ps1')     # WinJS 官方框架包校验/依赖辅助
+. (Join-Path $PSScriptRoot 'capabilities.ps1')  # 应用能力（权限）目录 / 清单生成 / 自检
 . (Join-Path $PSScriptRoot 'certmgmt.ps1')  # 按发布者解析/生成匹配主题的签名证书（Get-NovsSigningCertificate）
 . (Join-Path $PSScriptRoot 'arch.ps1')     # Get-NovsHostArch / Find-NovsSigntool（x64 / ia32 双架构）
 $hostArch = Get-NovsHostArch               # 32 位 PowerShell/ia32 Windows → x86；64 位 → x64
@@ -80,6 +97,38 @@ if ($PSBoundParameters.ContainsKey('UseWinJS')) {
 $useWinjsWanted = $false
 if ($pj.useWinJS) { $useWinjsWanted = [bool]$pj.useWinJS }
 
+# ---- 0) win10 最低系统版本：-MinVersion > project.json 的 win10MinVersion > 默认 10.0.10240.0 ----
+$win10MinVersion = ''
+$win10MaxVersion = ''
+$insiderDowngrade = $false
+if ($PSBoundParameters.ContainsKey('AllowInsiderDowngrade')) {
+  $insiderDowngrade = [bool]$AllowInsiderDowngrade
+  if ($Platform -eq 'win10') { $pj | Add-Member -NotePropertyName win10InsiderDowngrade -NotePropertyValue $insiderDowngrade -Force }
+}
+elseif ($pj.PSObject.Properties['win10InsiderDowngrade'] -and $pj.win10InsiderDowngrade) {
+  $insiderDowngrade = [bool]$pj.win10InsiderDowngrade
+}
+if ($Platform -ne 'win10' -and $PSBoundParameters.ContainsKey('AllowInsiderDowngrade') -and $AllowInsiderDowngrade) {
+  throw ("-AllowInsiderDowngrade 仅适用于 win10 平台（当前平台 {0} 使用 Prerequisites 固定 OS 区间）" -f $Platform)
+}
+if ($Platform -eq 'win10') {
+  $minRaw = ''
+  if ($PSBoundParameters.ContainsKey('MinVersion') -and $MinVersion) {
+    $minRaw = $MinVersion.Trim()
+    $win10MinVersion = Resolve-NovsWin10MinVersion -MinVersion $minRaw -AllowInsiderDowngrade:$insiderDowngrade
+    $pj | Add-Member -NotePropertyName win10MinVersion -NotePropertyValue $win10MinVersion -Force
+  }
+  else {
+    if ($pj.PSObject.Properties['win10MinVersion'] -and $pj.win10MinVersion) { $minRaw = ([string]$pj.win10MinVersion).Trim() }
+    $win10MinVersion = Resolve-NovsWin10MinVersion -MinVersion $minRaw -AllowInsiderDowngrade:$insiderDowngrade
+  }
+  $win10MaxVersion = Get-NovsWin10MaxVersionTested
+  if ($insiderDowngrade -and ([version]$win10MinVersion).CompareTo([version]$win10MaxVersion) -gt 0) { $win10MaxVersion = $win10MinVersion }
+}
+elseif ($PSBoundParameters.ContainsKey('MinVersion') -and $MinVersion) {
+  throw ("-MinVersion 仅适用于 win10 平台（当前平台 {0} 使用 Prerequisites 固定 OS 区间）" -f $Platform)
+}
+
 # ---- 0a) 平台/WinJS 校验（写 project.json 之前）：win10 UWP 没有 WinJS 运行库，拒绝框架依赖 ----
 if ($useWinjsWanted -and (-not [bool]$pf.SupportsWinJS -or -not $pf.WinJSPackage)) {
   $why = '该平台不支持 WinJS 框架包依赖'
@@ -87,6 +136,57 @@ if ($useWinjsWanted -and (-not [bool]$pf.SupportsWinJS -or -not $pf.WinJSPackage
   throw ("平台 {0} 不能启用 WinJS 框架依赖：{1}。`n  若从 WinJS 平台切回 win10，请传 -UseWinJS:`$false（或先把 project.json 的 useWinJS 改为 false）；`n  win10/UWP 若确实要用 WinJS，请把 WinJS JS 库随应用本地打包（不能声明 PackageDependency）。" -f $Platform, $why)
 }
 $pj | ConvertTo-Json | Set-Content $pjFile -Encoding UTF8
+
+# ---- 0a-2) 应用能力（权限）列表：-Capabilities 覆盖 > project.json 的 capabilities.<平台> ----
+$capsWanted = @()
+if ($PSBoundParameters.ContainsKey('Capabilities') -and $Capabilities) {
+  $capsWanted = @($Capabilities | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+if ($capsWanted.Count -eq 0 -and $pj.PSObject.Properties['capabilities']) {
+  $capsObj = $pj.capabilities
+  $platProp = $capsObj.PSObject.Properties[$Platform]
+  if ($platProp -and $platProp.Value) { $capsWanted = @($platProp.Value | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) }
+}
+# 去重（保持顺序）+ 早校验（未知/不适用能力在生成清单前即报错）
+$capSeenB = @{}
+$capDedup = @()
+foreach ($cn in $capsWanted) {
+  if (-not $capSeenB.ContainsKey($cn)) { $capSeenB[$cn] = $true; $capDedup += $cn }
+}
+$capsWanted = $capDedup
+if ($capsWanted.Count -gt 0) {
+  foreach ($cn in $capsWanted) {
+    $entry = Get-NovsCapabilityEntry -Name $cn
+    if (-not $entry) { throw ("未知能力：'{0}'（可用能力见 tools\capabilities.ps1 目录 / GUI 权限管理面板）" -f $cn) }
+    $gen = Get-NovsPlatformGeneration -Platform $Platform
+    if (-not (Test-NovsGenerationAtLeast -PlatformGen $gen -MinGen $entry.Gen)) {
+      throw ("能力 {0} 不适用于平台 {1}（{2} 起才支持）" -f $cn, $Platform, $entry.Gen)
+    }
+  }
+  Write-Host ("应用能力（{0} 项）：{1}" -f $capsWanted.Count, ($capsWanted -join ', '))
+}
+else {
+  Write-Host '应用能力：未声明（如需权限管理请用 GUI“权限管理”面板或 -Capabilities）'
+}
+
+# ---- 0a-3) win10 能力最低版本分析：不足时明确提醒并给出提升途径（不静默拦截；提升后重新生成清单生效）----
+$minAnalysis = $null
+if ($Platform -eq 'win10') {
+  $minAnalysis = Get-NovsWin10MinVersionAnalysis -Names $capsWanted -CurrentMinVersion $win10MinVersion -AllowInsiderDowngrade:$insiderDowngrade
+  Write-Host ("Windows 10 最低版本：MinVersion={0}（{1}）；MaxVersionTested {2}；所选能力要求最低 {3}（{4}）" -f $win10MinVersion, (Get-NovsWin10VersionLabel -Version $win10MinVersion), $win10MaxVersion, $minAnalysis.RequiredMinVersion, (Get-NovsWin10VersionLabel -Version $minAnalysis.RequiredMinVersion))
+  $hostOs = Get-NovsWin10HostOsInfo
+  $hostCmp = ''
+  try {
+    if (([version]$hostOs.Version).CompareTo([version]$win10MinVersion) -ge 0) { $hostCmp = ' ≥ MinVersion（本机满足安装前提）' } else { $hostCmp = ' < MinVersion（本机低于目标包最低版本，安装会被拒绝）' }
+  } catch { }
+  Write-Host ("版本提示：本机 OS {0}（{1}）{2}" -f $hostOs.Version, $hostOs.Caption, $hostCmp)
+  if ($insiderDowngrade) {
+    Write-Host '已启用 Insider Preview 开发选项（win10InsiderDowngrade）：解锁全部能力、MinVersion 可设 9841–26100（可上移一个大版本到 Windows 11 新功能集），仅用于 Insider Preview 开发测试。'
+  }
+  if ($minAnalysis.NeedsRaise) {
+    Write-Warning (Get-NovsWin10MinVersionWarningText -Analysis $minAnalysis)
+  }
+}
 
 # ---- 0b) 时间戳参数解析（早失败）：不传则裸签名；-Timestamp 用默认公开服务器；-TimestampServer 指定并启用 ----
 $serverSpecified = $PSBoundParameters.ContainsKey('TimestampServer')
@@ -182,6 +282,12 @@ Write-Host '  共用页检查通过：src\default.html（外链 css + js，脚�
 $manifestPath = Join-Path $srcDir 'AppxManifest.xml'
 $nmArgs = @{ Platform = $Platform; Version = $Version; Out = $manifestPath }
 if ($Publisher) { $nmArgs.Publisher = $Publisher }
+if ($capsWanted.Count -gt 0) { $nmArgs.Capabilities = $capsWanted }
+if ($Platform -eq 'win10') {
+  $nmArgs.MinVersion = $win10MinVersion
+  $nmArgs.NoMinVersionWarning = $true   # 统一提醒已在 0a-3 输出，这里避免重复
+  if ($insiderDowngrade) { $nmArgs.AllowInsiderDowngrade = $true }
+}
 if ($useWinjsWanted) { $nmArgs.UseWinJS = $true }
 & (Join-Path $PSScriptRoot 'new-manifest.ps1') @nmArgs | Out-Null
 
@@ -235,7 +341,15 @@ if ($pf.OsMin) {
 else {
   $tdf = $m.SelectSingleNode('//*[local-name()="TargetDeviceFamily"]')
   if (-not $tdf) { throw 'win10 清单缺少 TargetDeviceFamily' }
-  Write-Host ("  清单校验 OK：{0} + TargetDeviceFamily={1} + 末尾标记 {2}" -f $Platform, [string]$tdf.Name, (Get-NovsPlatformMarker -Platform $Platform))
+  $tdfMin = [string]$tdf.MinVersion
+  $tdfMax = [string]$tdf.MaxVersionTested
+  if ($tdfMin -ne $win10MinVersion) {
+    throw ("win10 清单 TargetDeviceFamily MinVersion 不符：应为 {0}，实际 {1}" -f $win10MinVersion, $tdfMin)
+  }
+  if ($tdfMax -ne $win10MaxVersion) {
+    throw ("win10 清单 TargetDeviceFamily MaxVersionTested 不符：应为 {0}，实际 {1}" -f $win10MaxVersion, $tdfMax)
+  }
+  Write-Host ("  清单校验 OK：{0} + TargetDeviceFamily={1}（MinVersion={2} / MaxVersionTested={3}）+ 末尾标记 {4}" -f $Platform, [string]$tdf.Name, $tdfMin, $tdfMax, (Get-NovsPlatformMarker -Platform $Platform))
 }
 $imgDir = Join-Path $srcDir 'images'
 $missingAssets = @($pf.AssetFiles | Where-Object { -not (Test-Path (Join-Path $imgDir $_)) })
@@ -264,6 +378,12 @@ else {
   if ($winDeps.Count -gt 0) {
     throw ("未启用 WinJS（useWinJS=false），但清单含 WinJS 依赖：{0}" -f (@($winDeps | ForEach-Object { $_.Name + ' ' + $_.MinVersion }) -join ', '))
   }
+}
+
+# ---- 5c) 能力（权限）自检：声明列表与清单 <Capabilities> 完全一致（元素/命名空间逐项核对）----
+Test-NovsManifestCapabilities -ManifestText $manRaw -Platform $Platform -ExpectedNames $capsWanted
+if ($capsWanted.Count -gt 0) {
+  Write-Host ("  清单能力 OK：{0}" -f ($capsWanted -join ', '))
 }
 
 # ---- 6) 8.x（IE10/IE11 内核）静态兼容性检查 ----
@@ -326,6 +446,15 @@ try {
       throw ("包内清单 Prerequisites 不是 {0}/{1}" -f $pf.OsMin, $pf.OsMax)
     }
   }
+  else {
+    $ptdf = $pm.SelectSingleNode('//*[local-name()="TargetDeviceFamily"]')
+    if (-not $ptdf -or [string]$ptdf.MinVersion -ne $win10MinVersion) {
+      throw ("包内清单 TargetDeviceFamily MinVersion 不是 {0}" -f $win10MinVersion)
+    }
+    if ([string]$ptdf.MaxVersionTested -ne $win10MaxVersion) {
+      throw ("包内清单 TargetDeviceFamily MaxVersionTested 不是 {0}（实际 {1}）" -f $win10MaxVersion, [string]$ptdf.MaxVersionTested)
+    }
+  }
   if ($map.ContainsKey('resources.pri') -or $map.ContainsKey('priconfig.xml')) {
     throw '包内不允许包含 resources.pri / priconfig.xml（实测会破坏 8.0 部署）'
   }
@@ -350,6 +479,8 @@ try {
       throw ("包内清单不应声明 WinJS 依赖（useWinJS=false）：{0}" -f (@($pkgWinDeps | ForEach-Object { $_.Name }) -join ', '))
     }
   }
+  # 能力（权限）：包内清单与期望列表完全一致
+  Test-NovsManifestCapabilities -ManifestText $pkgMani -Platform $Platform -ExpectedNames $capsWanted
   foreach ($need in @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js')) {
     if (-not $map.ContainsKey($need)) { throw ("包内缺少关键文件：{0}" -f $need) }
   }
@@ -411,6 +542,26 @@ $guide = [System.IO.File]::ReadAllText($tplPath, [System.Text.Encoding]::UTF8)
 $buildNotes = (@($pf.BuildNotes | ForEach-Object { '  - ' + $_ }) -join "`r`n")
 $compatLine = if ($pf.CompatCheck) { '已运行通过 tools\check-80compat.ps1（IE10/IE11 内核不支持的语法/API 静态扫描）' } else { '该平台不强制运行 check-80compat.ps1（代码仍为 ES5 共用同一份源码）' }
 $winjsLine = if ($useWinjsWanted) { Get-NovsWinJSDependencyLine -Platform $Platform -Declared } else { Get-NovsWinJSDependencyLine -Platform $Platform }
+if ($Platform -eq 'win10') {
+  $minOsLine = ('TargetDeviceFamily Windows.Universal：MinVersion={0}（{1}） / MaxVersionTested={2}' -f $win10MinVersion, (Get-NovsWin10VersionLabel -Version $win10MinVersion), $win10MaxVersion)
+  if ($minAnalysis -and $minAnalysis.NeedsRaise) {
+    if ($minAnalysis.AllowInsiderDowngrade) {
+      $minVersionLine = ('  ⚠ Insider Preview 开发提醒（已启用「Insider Preview 开发」选项）：当前 MinVersion={0}（{1}）低于所选能力的文档最低版本 {2}（{3}）。' -f $win10MinVersion, (Get-NovsWin10VersionLabel -Version $win10MinVersion), $minAnalysis.RequiredMinVersion, (Get-NovsWin10VersionLabel -Version $minAnalysis.RequiredMinVersion)) + "`r`n" +
+                        ('    Insider Preview 开发模式已解锁全部能力（不再按 MinVersion 置灰）；在能力正式支持的系统版本以下，安装可能失败或系统可能拒绝授权。回到正式支持范围：传 -MinVersion {0} 重新打包，或取消 GUI「Insider Preview 开发（解锁新版本功能集）」。' -f $minAnalysis.RequiredMinVersion)
+    }
+    else {
+      $minVersionLine = ('  ⚠ 最低版本提醒：当前 MinVersion={0}（{1}），所选能力要求最低 {2}（{3}）；低于该版本的 Windows 10 可能安装失败或拒绝授权。' -f $win10MinVersion, (Get-NovsWin10VersionLabel -Version $win10MinVersion), $minAnalysis.RequiredMinVersion, (Get-NovsWin10VersionLabel -Version $minAnalysis.RequiredMinVersion)) + "`r`n" +
+                        ('    提升途径：重新打包时传 tools\build-signed.ps1 -Platform win10 -MinVersion {0}，或在 project.json 设置 "win10MinVersion": "{0}"，或用 GUI“权限管理”→“提升最低版本”；若面向 Insider Preview 开发（含 Windows 11 新大版本 / 旧版预览构建，仅开发测试），可启用「Insider Preview 开发」选项（-AllowInsiderDowngrade / GUI 勾选）：解锁全部能力、MinVersion 可设 9841–26100。' -f $minAnalysis.RequiredMinVersion)
+    }
+  }
+  else {
+    $minVersionLine = '  ✓ 当前 MinVersion 满足所选能力的最低版本要求。'
+  }
+}
+else {
+  $minOsLine = ('Prerequisites：OSMinVersion={0} / OSMaxVersionTested={1}' -f $pf.OsMin, $pf.OsMax)
+  $minVersionLine = '  （Win10 MinVersion 机制不适用于 8.x；最低系统由 Prerequisites 固定）'
+}
 if ($useWinjsWanted) {
   $depsLine = ("  deps\{0}`r`n      官方 WinJS 框架包 {1} {2}（Microsoft 签名 / neutral / Framework=true；SHA256 {3}）`r`n      install.ps1 在目标机未安装或版本过旧时先自动安装该包，再安装应用" -f $winjsMeta.File, $winjsMeta.Name, $winjsMeta.Version, $winjsMeta.Sha256)
 }
@@ -425,6 +576,9 @@ $guide = $guide.Replace('__LABEL__', $pf.Label)
 $guide = $guide.Replace('__VERSION__', $Version)
 $guide = $guide.Replace('__PUBLISHER__', $manPublisher)
 $guide = $guide.Replace('__PACKAGE__', (Split-Path $appx -Leaf))
+$guide = $guide.Replace('__CAPS_LINE__', (Get-NovsCapabilitiesSummaryLine -Platform $Platform -Names $capsWanted))
+$guide = $guide.Replace('__MIN_OS_LINE__', $minOsLine)
+$guide = $guide.Replace('__MIN_VERSION_WARN_LINE__', $minVersionLine)
 $guide = $guide.Replace('__DEPS_LINE__', $depsLine)
 $guide = $guide.Replace('__MANIFEST_DESC__', $pf.ManifestDesc)
 $guide = $guide.Replace('__TARGET_OS__', $pf.TargetOs)

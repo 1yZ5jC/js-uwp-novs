@@ -24,6 +24,9 @@ __DEPS_LINE__
   预期运行时 UA   ：__EXPECTED_UA__
   兼容性静态检查  ：__COMPAT_LINE__
   WinJS 框架依赖  ：__WINJS_LINE__
+  最低系统版本    ：__MIN_OS_LINE__
+  应用能力（权限）：__CAPS_LINE__
+__MIN_VERSION_WARN_LINE__
   构建保障：
 __BUILD_NOTES__
 

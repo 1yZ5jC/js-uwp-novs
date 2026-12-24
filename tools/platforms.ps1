@@ -21,8 +21,8 @@ $Platforms = [ordered]@{
     OsMin        = ''
     OsMax        = ''
     CompatCheck  = $false
-    ManifestDesc = 'UAP 清单（foundation/windows10 + uap；TargetDeviceFamily Windows.Universal 10.0.10240.0 / MaxVersionTested 10.0.19045.0）'
-    TargetOs     = 'Windows 10 / 11（10.0.10240+）'
+    ManifestDesc = 'UAP 清单（foundation/windows10 + uap，按需附加 rescap/uap2/uap3/uap4/uap6/uap7/uap11；TargetDeviceFamily Windows.Universal MinVersion 默认 10.0.10240.0，可按能力提升至 10.0.10586.0/14393/15063/17134/17763/18362/19645 等，MaxVersionTested 默认 10.0.19045.0（Insider Preview 开发选项可到 26100））'
+    TargetOs     = 'Windows 10 / 11（MinVersion 默认 10.0.10240+；声明较新能力时可提升 MinVersion，详见测试指引）'
     ExpectedUA   = 'Windows NT 10.0 / MSAppHost/3.0（本机实测）'
     # 业务事实：Windows 10/11 UWP 没有 WinJS 运行库（也没有 UWP 版 Microsoft.WinJS 框架包），
     # 不能像 Win8/8.1 那样声明 WinJS PackageDependency；UWP 应用若要用 WinJS 只能把 JS 库随应用本地分发。
@@ -31,6 +31,8 @@ $Platforms = [ordered]@{
     BuildNotes   = @(
       '页面必须是外链 css/js（Win10 本地上下文 CSP 禁止内联脚本），构建会自检。',
       'UWP 没有 WinJS 运行库：不支持 -UseWinJS 框架依赖；页面若需 WinJS 请随应用本地打包 JS 库（不能用 PackageDependency）。',
+      'Windows 10 能力受 TargetDeviceFamily MinVersion 约束：默认 10.0.10240.0；声明 uap/uap2/uap3/uap4/uap6/uap7/uap11/rescap 或较新能力（如 confirmAppClose、broadFileSystemAccess）时按官方最低版本提醒，可用 -MinVersion、project.json 的 win10MinVersion 或 GUI 提升。版本号与发行版对照（10240=1507 … 19045=22H2）见 CUI tools\win10-versions.ps1 与 GUI 提示。',
+      'Insider Preview 开发（-AllowInsiderDowngrade / project.json 的 win10InsiderDowngrade / GUI 勾选）：解锁全部能力（不再按 MinVersion 置灰）；MinVersion 可设 9841–26100（下探旧 Technical Preview 构建 / 上移一个大版本到 Windows 11 新功能集）；能力最低版本不足改为开发提醒。仅开发测试。',
       '窗口按宽度响应式：>=960px 三栏、640–959px 两栏、<=639px 单栏。'
     )
   }

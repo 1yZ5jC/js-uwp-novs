@@ -1,15 +1,41 @@
 ﻿<#
 .SYNOPSIS
-  用 PowerShell + GDI+（System.Drawing）生成清单引用的全部 PNG 资源。
-  生成“全平台并集”（win10/win81/win8/win8rp 各自引用的尺寸都覆盖），切换平台不缺图；
-  win8 与 win8rp 共用 Logo.png / SmallLogo.png 资源集。
+  生成清单引用的全部 PNG 资源（全平台并集：win10/win81/win8/win8rp 各自引用的尺寸都覆盖，
+  切换平台不缺图；win8 与 win8rp 共用 Logo.png / SmallLogo.png 资源集）。
+.DESCRIPTION
+  图片来源由你选择：
+    1) 不传 -SourceImage / -SourceDir（默认）：本程序用 GDI+ 画 JS 圆角图标 + 620×300 启动屏；
+    2) -SourceImage <一张图片>（PNG/JPG/BMP）：把你自己的图片居中裁成方形并缩放到
+       30 / 44 / 50 / 150 各尺寸；启动屏 620×300 按比例居中适配（背景色 -Background 可调）；
+    3) -SourceDir <目录>：目录内同名文件优先使用（Square44x44Logo.png、Square150x150Logo.png、
+       Square30x30Logo.png、Logo.png、SmallLogo.png、StoreLogo.png、SplashScreen.png）；
+       缺的文件用 -SourceImage 或程序生成兜底。
+  对应 GUI“② 生成图标”会弹出来源选择窗口（本程序生成 / 用我自己的图片）。
+.EXAMPLE
+  powershell -File tools\make-icons.ps1
+  powershell -File tools\make-icons.ps1 -SourceImage D:\logo.png
+  powershell -File tools\make-icons.ps1 -SourceDir D:\my-icons
 #>
-param([string]$Out = (Join-Path $PSScriptRoot '..\src\images'))
+param(
+  [string]$Out = (Join-Path $PSScriptRoot '..\src\images'),
+  # 用你自己的图片生成全部图标（一张图片；PNG/JPG/BMP）。不传则走程序生成。
+  [string]$SourceImage = '',
+  # 用你自己的图片目录：目录内同名文件（Square44x44Logo.png 等）优先；缺的用 -SourceImage / 程序生成兜底。
+  [string]$SourceDir = '',
+  # 自有图片生成启动屏时的背景色（SplashScreen 620x300 的空白处）
+  [string]$Background = '#1f2430'
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
+$Script:UsedCustom = 0
+$Script:UsedGenerated = 0
+
+function Get-BgColor([string]$Hex) {
+  try { return [System.Drawing.ColorTranslator]::FromHtml($Hex) } catch { return [System.Drawing.Color]::FromArgb(255, 31, 36, 48) }
+}
 
 function New-RoundIcon {
   param([string]$File, [int]$Size)
@@ -40,7 +66,8 @@ function New-RoundIcon {
   $g.Dispose()
   $bmp.Save((Join-Path $Out $File), [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
-  Write-Host ("  + {0}  ({1}x{1})" -f $File, $Size)
+  $Script:UsedGenerated++
+  Write-Host ("  + {0}  ({1}x{1})  [程序生成]" -f $File, $Size)
 }
 
 function New-SplashScreen {
@@ -87,14 +114,119 @@ function New-SplashScreen {
   $g.Dispose()
   $bmp.Save((Join-Path $Out $File), [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
-  Write-Host ("  + {0}  ({1}x{2})" -f $File, $W, $H)
+  $Script:UsedGenerated++
+  Write-Host ("  + {0}  ({1}x{2})  [程序生成]" -f $File, $W, $H)
+}
+
+function Save-SquareFromImage {
+  # 把源图居中裁成方形并缩放到 $Size，保存为 $File（自有图片模式）
+  param([System.Drawing.Image]$Img, [string]$File, [int]$Size)
+  $w = $Img.Width; $h = $Img.Height
+  $side = [Math]::Min($w, $h)
+  $sx = [int](($w - $side) / 2); $sy = [int](($h - $side) / 2)
+  $bmp = New-Object System.Drawing.Bitmap $Size, $Size
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::HighQuality
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+  $g.Clear([System.Drawing.Color]::Transparent)
+  $dest = New-Object System.Drawing.Rectangle 0, 0, $Size, $Size
+  $src = New-Object System.Drawing.Rectangle $sx, $sy, $side, $side
+  $g.DrawImage($Img, $dest, $src, [System.Drawing.GraphicsUnit]::Pixel)
+  $g.Dispose()
+  $bmp.Save((Join-Path $Out $File), [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  $Script:UsedCustom++
+  Write-Host ("  + {0}  ({1}x{1})  [自有图片]" -f $File, $Size)
+}
+
+function Save-SplashFromImage {
+  # 620x300 启动屏：背景色铺底 + 图片按比例居中适配（自有图片模式）
+  param([System.Drawing.Image]$Img, [string]$File, [int]$W = 620, [int]$H = 300)
+  $bmp = New-Object System.Drawing.Bitmap $W, $H
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+  $g.Clear((Get-BgColor -Hex $Background))
+  $scale = [Math]::Min(($W / $Img.Width), ($H / $Img.Height))
+  $dw = [int]($Img.Width * $scale); $dh = [int]($Img.Height * $scale)
+  if ($dw -lt 1) { $dw = 1 }
+  if ($dh -lt 1) { $dh = 1 }
+  $dx = [int](($W - $dw) / 2); $dy = [int](($H - $dh) / 2)
+  $g.DrawImage($Img, $dx, $dy, $dw, $dh)
+  $g.Dispose()
+  $bmp.Save((Join-Path $Out $File), [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+  $Script:UsedCustom++
+  Write-Host ("  + {0}  ({1}x{2})  [自有图片]" -f $File, $W, $H)
+}
+
+# ---- 解析来源：-SourceImage（一张图）/ -SourceDir（同名目录）/ 默认程序生成 ----
+$srcImgPath = ''
+if ($SourceImage) {
+  if (-not (Test-Path -LiteralPath $SourceImage)) { throw ("找不到 -SourceImage 指定的图片：{0}" -f $SourceImage) }
+  $srcImgPath = (Resolve-Path -LiteralPath $SourceImage).Path
+}
+$srcDirPath = ''
+if ($SourceDir) {
+  if (-not (Test-Path -LiteralPath $SourceDir)) { throw ("找不到 -SourceDir 指定的目录：{0}" -f $SourceDir) }
+  $srcDirPath = (Resolve-Path -LiteralPath $SourceDir).Path
 }
 
 Write-Host "生成图标到 $Out"
-New-RoundIcon -File 'Square44x44Logo.png' -Size 44
-New-RoundIcon -File 'Square150x150Logo.png' -Size 150
-New-RoundIcon -File 'Square30x30Logo.png' -Size 30
-New-RoundIcon -File 'Logo.png' -Size 150
-New-RoundIcon -File 'SmallLogo.png' -Size 30
-New-RoundIcon -File 'StoreLogo.png' -Size 50
-New-SplashScreen -File 'SplashScreen.png'
+if ($srcImgPath) { Write-Host ("图标来源：自有图片（{0}）" -f $srcImgPath) }
+elseif ($srcDirPath) { Write-Host ("图标来源：自有图片目录（{0}）——同名文件优先，缺的用程序生成兜底" -f $srcDirPath) }
+else { Write-Host '图标来源：本程序生成（默认 JS 圆角图标 + 620×300 启动屏）' }
+
+$srcImg = $null
+if ($srcImgPath) {
+  try { $srcImg = [System.Drawing.Image]::FromFile($srcImgPath) }
+  catch { throw ("无法读取图片 {0}：{1}" -f $srcImgPath, $_.Exception.Message) }
+}
+
+$squareTargets = @(
+  @{ File = 'Square44x44Logo.png'; Size = 44 },
+  @{ File = 'Square150x150Logo.png'; Size = 150 },
+  @{ File = 'Square30x30Logo.png'; Size = 30 },
+  @{ File = 'Logo.png'; Size = 150 },
+  @{ File = 'SmallLogo.png'; Size = 30 },
+  @{ File = 'StoreLogo.png'; Size = 50 }
+)
+
+try {
+  foreach ($t in $squareTargets) {
+    $customPath = ''
+    if ($srcDirPath) {
+      $cand = Join-Path $srcDirPath $t.File
+      if (Test-Path -LiteralPath $cand) { $customPath = $cand }
+    }
+    if ($customPath) {
+      $ci = $null
+      try { $ci = [System.Drawing.Image]::FromFile($customPath) } catch { Write-Warning ("无法读取自有图片 {0}，改用其它来源：{1}" -f $customPath, $_.Exception.Message) }
+      if ($ci) { try { Save-SquareFromImage -Img $ci -File $t.File -Size $t.Size } finally { $ci.Dispose() }; continue }
+    }
+    if ($srcImg) { Save-SquareFromImage -Img $srcImg -File $t.File -Size $t.Size; continue }
+    New-RoundIcon -File $t.File -Size $t.Size
+  }
+  # SplashScreen
+  $splashCustom = ''
+  if ($srcDirPath) {
+    $cand = Join-Path $srcDirPath 'SplashScreen.png'
+    if (Test-Path -LiteralPath $cand) { $splashCustom = $cand }
+  }
+  $splashDone = $false
+  if ($splashCustom) {
+    $si = $null
+    try { $si = [System.Drawing.Image]::FromFile($splashCustom) } catch { Write-Warning ("无法读取自有启动屏 {0}，改用其它来源：{1}" -f $splashCustom, $_.Exception.Message) }
+    if ($si) { try { Save-SplashFromImage -Img $si -File 'SplashScreen.png' } finally { $si.Dispose() }; $splashDone = $true }
+  }
+  if (-not $splashDone) {
+    if ($srcImg) { Save-SplashFromImage -Img $srcImg -File 'SplashScreen.png' }
+    else { New-SplashScreen -File 'SplashScreen.png' }
+  }
+}
+finally {
+  if ($srcImg) { $srcImg.Dispose() }
+}
+
+Write-Host ("完成：自有图片 {0} 个 / 程序生成 {1} 个 → {2}" -f $Script:UsedCustom, $Script:UsedGenerated, $Out)

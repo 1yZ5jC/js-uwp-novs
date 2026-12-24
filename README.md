@@ -81,6 +81,8 @@ js-uwp-novs/
 │  ├─ platforms.ps1            平台档案（命名空间/OS 声明/资源/WinJS/标记，单一事实来源）
 │  ├─ arch.ps1                 宿主架构检测（32 位进程→x86 / 64 位→x64）、signtool 定位与签名/时间戳辅助
 │  ├─ certmgmt.ps1             按发布者解析/生成匹配主题的签名证书（Get-NovsSigningCertificate 等，PS3 兼容）
+│  ├─ capabilities.ps1         应用能力（权限）目录与清单生成/自检（三代平台元素/命名空间自动选择，PS3 兼容）
+│  ├─ win10-versions.ps1       Win10 版本提示（CUI）：版本号↔发行版对照 + 能力最低版本表 + 本机 OS（-Capability / -Json）
 │  ├─ project.json             项目参数（平台/身份/版本）——脚本与 GUI 共用
 │  ├─ gui.ps1                  WPF 图形控制台（参数、生成、注册、打包、签名一键）
 │  ├─ winjs.ps1                官方 WinJS 框架包校验/已装版本查询/依赖安装辅助（PS3 兼容）
@@ -95,7 +97,7 @@ js-uwp-novs/
 │  ├─ dump-logs.ps1            通用诊断日志导出（随 dist\<平台>\ 分发；输出桌面 novs-diag.txt）
 │  ├─ test-guide-template.txt  测试指引模板（由 build-signed.ps1 填充平台字段并追加末尾平台标记）
 │  ├─ deploy-remote.ps1        WinRM 远程部署到目标机（实验；未在本环境实测）
-│  ├─ make-icons.ps1           GDI+ 生成全平台资源并集（30/44/150/50 + 620x300 启动屏）
+│  ├─ make-icons.ps1           GDI+ 生成全平台资源并集（30/44/150/50 + 620x300 启动屏）；默认程序生成，-SourceImage 一张自有图片 / -SourceDir 同名图片目录 → 裁切缩放
 │  ├─ register.ps1             loose register（核心部署步骤）
 │  ├─ start.ps1                通过 AUMID 启动
 │  ├─ uninstall.ps1
@@ -129,8 +131,12 @@ powershell -ExecutionPolicy Bypass -File tools\new-manifest.ps1 -Platform win10
 # 全平台统一构建（生成带标记清单 → BOM/共用页/兼容检查 → 纯 PowerShell 打包 → 签名 → 自检 → dist\<平台>\）
 powershell -ExecutionPolicy Bypass -File tools\build-signed.ps1 -Platform win8rp
 
-# 生成图标（一次生成全平台并集，切换平台不缺图）
+# 生成图标（一次生成全平台并集，切换平台不缺图）——默认由本程序生成
 powershell -ExecutionPolicy Bypass -File tools\make-icons.ps1
+# 用你自己的图片生成全部图标（居中裁方形 → 30/44/50/150；启动屏 620×300 居中适配）
+powershell -ExecutionPolicy Bypass -File tools\make-icons.ps1 -SourceImage D:\logo.png
+# 或用同名图片目录（Square44x44Logo.png 等；缺的用程序生成兜底）
+powershell -ExecutionPolicy Bypass -File tools\make-icons.ps1 -SourceDir D:\my-icons
 
 # 注册 + 启动（开发者模式开启时不需要任何签名）
 powershell -ExecutionPolicy Bypass -File tools\register.ps1 -Launch
@@ -149,7 +155,7 @@ powershell -ExecutionPolicy Bypass -File tools\uninstall.ps1
 
 ## 6. 打包与分发（统一主线 + 三条路线）
 
-全平台统一入口：`powershell -File tools\build-signed.ps1 -Platform win10|win81|win8|win8rp [-Version x.y.z.w] [-UseWinJS] [-Timestamp] [-TimestampServer <url>]`。
+全平台统一入口：`powershell -File tools\build-signed.ps1 -Platform win10|win81|win8|win8rp [-Version x.y.z.w] [-Publisher <CN=…>] [-Capabilities <名,名…>] [-MinVersion <x.y.z.w>] [-UseWinJS] [-Timestamp] [-TimestampServer <url>]`（`-MinVersion` 仅 win10，用于提升 `TargetDeviceFamily MinVersion`，详见下文“应用能力（权限）管理”）。
 产物固定输出到 `dist\<平台>\`：`NoVS.JSUWP.Demo_<版本>_neutral.appx`、`dev.cer`、`install.ps1`、
 `dump-logs.ps1`、`测试指引.txt`（清理该目录旧 `.appx` 与历史遗留文件；四平台目录互不覆盖）；
 仅当应用真的使用 WinJS（`-UseWinJS` 或 `project.json` 的 `useWinJS=true`，**仅 win81/win8/win8rp——
@@ -307,7 +313,7 @@ XML 解析、pack / signtool 签名与四平台本机安装激活验证（含 wi
 | --- | --- | --- | --- | --- |
 | 目标系统 | Windows 10 / 11 / Server 2016+ | Windows 8.1（6.3.9600） | Windows 8.0 RTM（6.2.9200） | Windows 8 Release Preview（6.2.8400） |
 | 清单根命名空间 | `foundation/windows10` + `uap:` | `appx/2010/manifest` + `m2:`（2013） | `appx/2010/manifest` | `appx/2010/manifest` + `xmlns:build`（`IgnorableNamespaces="build"`） |
-| OS 声明 | `<TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.10240.0" MaxVersionTested="10.0.19045.0" />` | `<Prerequisites>` 6.3.0 / 6.3.0 | `<Prerequisites>` **6.2.1 / 6.2.1** | `<Prerequisites>` **6.2.0 / 6.2.0** |
+| OS 声明 | `<TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.10240.0" MaxVersionTested="10.0.19045.0" />`（MinVersion 默认 10240，可经 `-MinVersion` / `project.json` 的 `win10MinVersion` / GUI 提升，声明较新能力时构建会提醒；版本号带发行版名称提示；面向较旧 Insider Preview 可启用 `-AllowInsiderDowngrade` 降级开发者选项） | `<Prerequisites>` 6.3.0 / 6.3.0 | `<Prerequisites>` **6.2.1 / 6.2.1** | `<Prerequisites>` **6.2.0 / 6.2.0** |
 | Identity | 默认（`Name`/`Publisher`/`Version`） | 默认 | 默认 | 另带 `ProcessorArchitecture="neutral"` |
 | Properties | DisplayName / PublisherDisplayName / Logo | 同左 | 同左 | 同左 + `Description` |
 | VisualElements | `uap:VisualElements`：`Square150x150Logo` + `Square44x44Logo`，`uap:SplashScreen` | `m2:VisualElements`：`Square150x150Logo` + `Square30x30Logo`，`m2:SplashScreen` | `VisualElements`：`Logo`(150) + `SmallLogo`(30)，`DefaultTile`，`SplashScreen` | 同 win8（2010 版 `VisualElements`：`Logo`/`SmallLogo`/`DefaultTile`/`SplashScreen`） |
@@ -421,6 +427,161 @@ win8rp 为 `//Microsoft.WinJS.1.0.RC/...`）。工具链按如下方式支持，
   或交付目录同时携带 `deps\` 并由 `install.ps1` 安装。真 8.0 RTM / 真 Win8RP 上的框架包安装与加载结果仍需真机确认。
   **UWP（win10）的 WinJS 用法只有一种：随应用本地打包 WinJS JS 库**（如 WinJS 4.x 开源版），
   清单不声明任何 WinJS 依赖。
+
+**应用能力（权限）管理（2026-12-24 起）**：三代系统的商店应用能力（Capability）声明已参数化，
+目录、生成与自检全部以 `tools\capabilities.ps1` 为单一事实来源：
+
+* **能力目录（56 项，2026-12-24 扩充，依据官方 element-uap/2/3/4/6/7/11-capability、element-f-capability、
+  element-f-devicecapability、element-rescap-capability 核准）**：按分类组织——基础能力
+  （internetClient / internetClientServer / privateNetworkClientServer + Win10 的 allJoyn /
+  codeGeneration）、文件与媒体库（musicLibrary / picturesLibrary / videosLibrary / removableStorage /
+  documentsLibrary / objects3D）、设备（webcam / microphone / location / proximity / bluetooth.\* /
+  humanInterfaceDevice / pointOfService / usb / wiFiControl / serialcommunication / activity / lowLevel /
+  gazeInput）、通信与账户（contacts / appointments / chat / phoneCall / userAccountInformation /
+  blockedChatMessages / voipCall / sharedUserCertificates / enterpriseAuthentication）、
+  **Win10 新式能力元素（uap2 / uap3 / uap4 / uap6 / uap7 / uap11，新增）**：phoneCallHistoryPublic、spatialPerception、
+  backgroundMediaPlayback、userNotificationListener、remoteSystem、offlineMapsManagement、userDataTasks、
+  graphicsCapture、globalMediaControl、graphicsCaptureProgrammatic、graphicsCaptureWithoutBorder（uap11，最低 10.0.19645.0）、
+  **受限/隐藏（Windows 10 rescap）**：`email`（受限能力，不是 uap 枚举值）、`broadFileSystemAccess`
+  （**全部文件读取**，安装后需在“设置→隐私→文件系统”手动开启）、runFullTrust、confirmAppClose、
+  appDiagnostics（官方名，原目录误写为 diagnosticAccess）、packageQuery、packageManagement、
+  appCaptureServices、appCaptureSettings、unvirtualizedResources、devicePortalProvider。每项带中文名与
+  限制说明（商店审核 / 系统设置开关 / 弃用标记）。
+* **元素与命名空间按平台代次自动选择**（依据官方 schema + 本机部署栈全量实测核准，2026-12-24）：
+  - win10：基础能力（网络 3 项 + allJoyn / codeGeneration）= 无前缀 `<Capability>`；文件库/通信账户 =
+    `<uap:Capability>`（含 objects3D、voipCall）；设备 = `<DeviceCapability>`；受限/隐藏（含 email）=
+    `<rescap:Capability>`；新式能力按官方元素：`uap2:Capability`（phoneCallHistoryPublic / spatialPerception）、
+    `uap3:Capability`（backgroundMediaPlayback / userNotificationListener / remoteSystem）、
+    `uap4:Capability`（offlineMapsManagement / userDataTasks）、`uap6:Capability`（graphicsCapture）、
+    `uap7:Capability`（globalMediaControl）、`uap11:Capability`（graphicsCaptureProgrammatic / graphicsCaptureWithoutBorder，
+    最低 10.0.19645.0）。**带前缀的元素自动注入对应 `xmlns:uapN`（或 `xmlns:rescap`）并加入 `IgnorableNamespaces`**
+    （如 `"uap2 uap3 uap4 uap6 uap7 uap11 rescap"`）。
+    **坑**：`<uap:Capability Name="email" />` 会被部署栈以 `0xC00CE169`（不在 uap 枚举）拒绝，
+    必须写成 `<rescap:Capability>`；
+  - win81：基础网络/库/通信账户（除下项）= `<Capability>`；设备 + **8.1 新增的 contacts /
+    appointments** = `<DeviceCapability>`（本机部署栈全量实测：写成 `<Capability>` 报
+    `0xC00CE169`，写 `<m2:Capability>` 报 `0xC00CE014`，写空 `<m2:DeviceCapability>` 报
+    `0xC00CE011`；只有无前缀 `<DeviceCapability>` 通过安装）；
+  - win8 / win8rp（Windows 8 包 schema）：`<Capability>` 枚举共 10 项（基础网络 3 + 库 4 +
+    removableStorage + enterpriseAuthentication + sharedUserCertificates），设备能力一律
+    `<DeviceCapability>`（官方示例 `<DeviceCapability Name="webcam"/>`）；
+    contacts / appointments 为 8.1 新增，8.0 不可用。
+* **块内顺序（重要，实测踩坑）**：windows10 schema 的 `<Capabilities>` 是**顺序模型**
+  （CapabilityChoice → CustomCapabilityChoice → DeviceCapability）——`<DeviceCapability>` 必须
+  位于块内**最后**；把设备能力放在 rescap/uap 之前会被部署栈以 **0xC00CE014**（内容模型意外元素）
+  拒绝。生成器自动把设备能力排到最后，`Test-NovsManifestCapabilities` 在生成后与包内各校验一次顺序。
+* **入口**：GUI 主窗口“权限管理”按钮（二级面板，按当前平台过滤目录、分组勾选、中文说明、
+  受限项高亮，保存写入 `project.json` 的 `capabilities.<平台>`）；CLI `new-manifest.ps1 -Capabilities <名,名…>`
+  与 `build-signed.ps1 -Capabilities <名,名…>`（传参覆盖 project.json，不传则读 project.json；
+  per-platform 字典互不影响）。未知能力报错；不适用于目标平台的能力报错（如 win8 上用
+  broadFileSystemAccess）。
+* **不可用能力置灰（2026-12-24 新增，醒目化）**：权限管理面板按当前 `MinVersion` 把能力要求高于当前值的能力禁用灰显，
+  并在文字后直接标注 **⛔ 当前不可用（需 ≥ x）**（如 `backgroundMediaPlayback — 后台媒体播放   ⛔ 当前不可用（需 ≥ 10.0.14393.0）`），
+  ToolTip 说明解锁方式；窗口顶部有汇总条 **“当前 MinVersion=…：可用 N 项 / ⛔ 不可用 M 项”**（黄字）；
+  已保存/已勾选但版本不足的项保留可点（标 `⚠ 已选 · 需 ≥ x`，允许取消勾选）；勾选新能力后点“提升最低版本”
+  或提高主界面 MinVersion 即解锁；启用“Insider Preview 开发（解锁新版本功能集）”则全部解锁（标 `🔓 已解锁 · 需 ≥ x`，不再置灰）。
+* **Windows 10 最低版本（`TargetDeviceFamily MinVersion`）提醒与提升（2026-12-24 新增）**：
+  - 权限声明受清单最低 Windows 10 版本约束。清单固定写 `MinVersion` 与
+    `MaxVersionTested="10.0.19045.0"`；默认 `MinVersion=10.0.10240.0`，声明较新元素/能力时
+    低于要求版本的设备会安装失败或拒绝授权（如 `confirmAppClose` 在 1703 之前报“无法授权
+    此应用请求的功能”）。
+  - 元素基线（write 进 `tools\capabilities.ps1` 并自动用于分析）：无前缀
+    `<Capability>` / `<DeviceCapability>` = 10240；**`<uap:Capability>` = 10240（1507）**（2026-12-24 复核：
+    官方 element 页写 1511，但 What's different 页把 uap 命名空间列为 10240 新增、1507 时代真实清单已用
+    uap:Capability；按 1507 支持计）；`<uap2:Capability>` = 10586（1511）；**`<rescap:Capability>` = 10240（1507）**
+    （命名空间/XSD 自 1507 起即有；只有 1507 时代的权限名可用——后期新增名按条目 MinOs 覆盖，如
+    broadFileSystemAccess 17134、runFullTrust 14393、confirmAppClose/appDiagnostics/appCaptureServices/
+    devicePortalProvider 15063、unvirtualizedResources 18362；email / appCaptureSettings / packageQuery /
+    packageManagement 属 1507 可用）；`<uap3:Capability>` = 14393（1607）；
+    `<uap4:Capability>` = 15063（1703）；`<uap6:Capability>` = 17134（1803）；
+    `<uap7:Capability>` = 17763（1809）。单项覆盖：`gazeInput` 17134、`broadFileSystemAccess`
+    17134、`runFullTrust` 14393、`confirmAppClose` 15063、`appDiagnostics` 15063、
+    `appCaptureServices` 15063、`devicePortalProvider` 15063、`userDataTasks`（uap4）15063、
+    `unvirtualizedResources` 18362。
+  - **只提醒、不静默自动提升**：`new-manifest.ps1` 与 `build-signed.ps1` 在所选能力要求高于
+    当前 `MinVersion` 时输出 `WARNING`（列出涉及能力/元素/最低版本、风险说明与三种提升途径）；
+    GUI 主窗口显示当前 `MinVersion` 输入框与右侧对照提示，权限管理窗口底部显示实时最低版本
+    提示与“提升最低版本”按钮（勾选变化实时刷新，按钮仅在不足时可用）。测试指引新增
+    “最低系统版本”行与最低版本提醒占位符。
+  - **提升途径**：CLI `new-manifest.ps1 -Platform win10 -MinVersion 10.0.15063.0` /
+    `build-signed.ps1 -Platform win10 -MinVersion 10.0.15063.0`（`build-signed.ps1` 同时把该值
+    写入 `project.json` 的 `win10MinVersion`；`new-manifest.ps1` 的 `-MinVersion` 只作用于本次
+    清单、不回写配置）；配置项 `tools\project.json` 的 `"win10MinVersion": "10.0.15063.0"`
+    （`new-manifest.ps1` / `build-signed.ps1` 都读取，优先级：`-MinVersion` > `win10MinVersion` >
+    默认 10240）；GUI 主窗口“Win10 最低版本”输入框（仅 win10 可编辑，切 8.x 禁用并保留配置）
+    或权限管理窗口“提升最低版本”按钮（写入所需版本并保存当前勾选能力）。非 win10 平台传
+    `-MinVersion` 会明确报错；`-NoMinVersionWarning`（`new-manifest.ps1`）仅供内部避免重复提醒。
+* **版本提示（CUI + GUI，2026-12-24 新增）**：
+  - 版本号 ↔ 发行版对照表（`Get-NovsWin10ReleaseTable` / `Get-NovsWin10VersionLabel`，单一来源在
+    `tools\capabilities.ps1`）：10240=1507、10586=1511、14393=1607、15063=1703、16299=1709、17134=1803、
+    17763=1809、18362=1903、18363=1909、19041=2004、19042=20H2、19043=21H1、19044=21H2、19045=22H2；另有 Windows 11 大版本 22000=21H2、22621=22H2、22631=23H2、26100=24H2（默认不能当 MinVersion，启用 Insider Preview 开发后可设、上限 26100）；
+    `< 10240` 标记为“旧版 Insider Preview 构建（仅开发测试）”，未知值显示“自定义/预览构建”。
+  - CUI：`new-manifest.ps1` / `build-signed.ps1` 的最低版本行、提醒与测试指引均带发行版名称
+    （如 `10.0.17134.0（Windows 10 版本 1803（2018 年 4 月更新））`）；`build-signed.ps1` 额外打印
+    “版本提示：本机 OS 10.0.20348.0 … ≥ MinVersion（本机满足安装前提）/ < MinVersion（会被拒绝）”。
+    `tools\win10-versions.ps1` 是纯只读的 CUI 版本对照命令：默认打印本机 OS、当前配置、发行版↔版本表、
+    56 项能力的最低版本要求表；`-Capability confirmAppClose,gazeInput` 只看指定能力；
+    `-Json` 输出结构化数据（CI/脚本可用）。
+  - GUI：主界面“Win10 最低版本”右侧提示（含发行版名）+ 新增“Win10/11 版本对照”按钮（把版本表、
+    本机 OS、当前 MinVersion 写进日志面板）；权限管理窗口底部提示同样带发行版名；能力勾选项的 ToolTip
+    给出该能力的元素/最低版本/发行版；主界面复选框旁有降级选项短提示。
+* **Insider Preview 开发——解锁新版本功能集（`-AllowInsiderDowngrade` / `win10InsiderDowngrade`，2026-12-24 新增）**：
+  面向 Insider Preview 开发：既能在**不改版本**的情况下把因 MinVersion 不足而置灰的能力直接解锁（可勾选，
+  仅提醒），也能把目标版本**上移一个大版本**、解锁新大版本的能力集。
+  - 开启方式：CUI `new-manifest.ps1 -AllowInsiderDowngrade` / `build-signed.ps1 -AllowInsiderDowngrade`
+    （`build-signed.ps1` 同时写入 `project.json` 的 `"win10InsiderDowngrade": true`，之后不传也生效；
+    `-AllowInsiderDowngrade:$false` 可关闭并写回 false）；配置项 `tools\project.json` 的
+    `"win10InsiderDowngrade": true`；GUI 主窗口复选框“Insider Preview 开发（解锁新版本功能集）”
+    （仅 win10 可勾选，`Sync-FromUi` 会把它写入 project.json）。
+  - 行为：① **解锁能力**：权限管理面板不再按 MinVersion 置灰，全部能力可勾选（ToolTip 仍标注所需版本；
+    所选能力要求高于当前 MinVersion 时输出 **Insider Preview 开发提醒**，不再要求提升）；② **版本上限**：
+    `Resolve-NovsWin10MinVersion` 下限从 10240 放宽到 **10.0.9841.0**（最早 Technical Preview），
+    上限从 19045 放宽到 **10.0.26100.0**（Windows 11 24H2）；未启用时传 <10240 或 >19045 都会报错并提示该选项；
+    ③ **新大版本能力**：新增 uap11 的 `graphicsCaptureProgrammatic` / `graphicsCaptureWithoutBorder`
+    （最低 10.0.19645.0，预览构建）；Insider 开启后可选可声明；④ **MaxVersionTested**：默认仍 19045，
+    Insider 模式且 MinVersion > 19045 时随 MinVersion 抬高（如 22000 → MaxVersionTested 22000），
+    由 `new-manifest.ps1` 的 `__WIN10_MAXVERSION__` 写入并自检；⑤ 测试指引/警告/GUI 提示同步为 Insider Preview 开发文案。
+    仅开发测试用：正式发布前请取消勾选并提升到所需版本。
+  - 边界：22000+ 的包需要真正的 Windows 11 才能安装（本机 Server 2022 20348 实测被拒 0x80073CFD，属预期）；
+    19645 等预览构建的 MinVersion 可设，但本机 20348 安装成功不代表旧版 Insider 真机可用；按官方文档规则实现。
+  - **GUI 其它修复（2026-12-24）**：① 日志终端不再“固定左下角”——只有本 tick 有新增日志且追加前停在底部时才自动
+    `ScrollToEnd`，空闲时不再每 250ms 拉回底部，用户上翻看历史不会被强制复位；② 不可用能力按当前 MinVersion 置灰
+    （见上）；③ 主界面复选框/提示文案改为“Insider Preview 开发（解锁新版本功能集）”。
+    ④ 版本对照里 **22000+ 归为 Windows 11**：`win10-versions.ps1` 的 Release 列按 Family 输出“Windows 11 21H2…”；
+    GUI 对照与版本标签输出“Windows 11 版本 21H2（初始版本）…”，表头改“Windows 10 / Windows 11”，按钮改名“Win10/11 版本对照”。
+    ⑤ “② 生成图标”改为弹出**来源选择窗口**：① 由本程序生成默认图标 ② 用我自己的图片（浏览选一张 PNG/JPG/BMP →
+    居中裁方形并缩放生成全部尺寸；启动屏 620×300 居中适配、背景色 #1f2430）。CUI 对应 `make-icons.ps1 -SourceImage <图>` /
+    `-SourceDir <同名图片目录>`（缺的用程序生成兜底）；`-Background` 可改启动屏底色。
+    ⑥ **修复“第二次点击弹窗按钮卡死”**（2026-12-24）：`Application.Current.ShutdownMode = OnExplicitShutdown`——
+    WPF 默认 `OnLastWindowClosed` 在第一个模态对话框关闭时把 Application 关闭（主窗口未计入 `Application.Windows`），
+    导致第二次 `ShowDialog` 立即返回、主窗口被禁用而没有任何窗口 → 看起来卡死。修复后权限管理/生成图标窗口可反复打开。
+* **实测（2026-12-24，本机 Server 2022）**：win10 包声明 internetClient + musicLibrary +
+  webcam + **broadFileSystemAccess**（rescap 隐藏能力）→ 构建签名后 `dist\win10\install.ps1`
+  安装成功（Status=Ok、SignatureKind=Developer）并启动存活；win8 包声明 internetClient +
+  documentsLibrary + webcam（`<DeviceCapability>`）→ 6.2 兼容栈安装成功（印证官方 8.0 schema
+  方向）。误序（DeviceCapability 在 rescap 前）实测被 0xC00CE014 拒绝并已由生成器根除。
+  **全量压力测试**：修复后 win10 全部 42 项（含 rescap email）、win81 全部 19 项、win8 / win8rp
+  全部 14 项均构建签名并安装成功（Status=Ok、SignatureKind=Developer）；修复前暴露并根除了
+  win10 `email` 与 win81 `contacts`/`appointments` 两处元素映射错误。
+  **2026-12-24 扩充后复测**：win10 能力目录扩到 **54 项**（新增 uap2–uap7 元素与 allJoyn / codeGeneration /
+  objects3D / voipCall 共 12 项，自动注入 xmlns:uap2/uap3/uap4/uap6/uap7 + IgnorableNamespaces）——
+  54 项全量构建、安装成功（Get-AppxPackageManifest 计数 54、Status=Ok）；13 项新能力单独构建/安装并
+  启动存活（WWAHost）。`-AllowInsiderDowngrade -MinVersion 10.0.10166.0 -Capabilities
+  backgroundMediaPlayback,graphicsCapture` 构建成功 → project.json 写入 `win10InsiderDowngrade=true`、
+  测试指引带降级提醒 → 本机安装成功；未启用降级时 `-MinVersion 10.0.10166.0` 被明确拒绝并提示该选项；
+  低于 9841 下限被拒绝；`win10-versions.ps1`（表格/筛选/`-Json`）与 GUI 自检（54 项、版本标签、
+  降级复选框/版本对照按钮）均通过。最终恢复默认配置（platform=win10、无能力、MinVersion 10240、
+  无降级开关）重建四平台并安装 win10 默认包启动存活。
+  **2026-12-24 再扩充（Insider 解锁 + 置灰 + 56 项）**：能力目录 56 项（+uap11 两项）；默认 MinVersion=10240 时权限管理面板
+  置灰 19 项 / 可用 37 项（uap:Capability 与 rescap:Capability 均按 1507 基线后；见 §14/§15）；启用 Insider（project.json win10InsiderDowngrade=true）后置灰 0 项（全部解锁）；
+  `-MinVersion 10.0.19645 -AllowInsiderDowngrade -Capabilities graphicsCaptureProgrammatic,graphicsCaptureWithoutBorder`
+  → 构建成功，清单含 xmlns:uap11 + IgnorableNamespaces="uap11"、Min/MaxVersionTested=19645 → 本机安装成功（caps=2）；
+  `-MinVersion 10.0.22000 -AllowInsiderDowngrade` → 构建成功（Min/MaxVersionTested=22000、Windows 11 21H2），
+  本机 20348 安装被拒 0x80073CFD（低于 MinVersion，属预期，需真 Windows 11）；
+  `-MinVersion 10.0.10240 -Capabilities graphicsCaptureProgrammatic`（Insider 开启，不改版本）→ 构建成功并给出
+  Insider 开发提醒 → 本机安装成功（caps=1、Min=10240/Max=19045，验证“只解锁能力不改版本”）；
+  未启用 insider 时 MinVersion 22000 被拒并提示该选项；27000（>26100）被拒；`win10-versions.ps1 -Json` 报 56 项 / 18 个发行版；
+  GUI 自检在 Insider 开/关两种状态下分别输出置灰 0 / 19 项（rescap 也按 10240 后）。收尾恢复默认状态并重建四平台、安装 win10 默认包（caps=0、10240/19045）。
 
 **“真 8.0 / 8RP 可用”的三层保障（宿主架构事实，含 1.2.8.0 / 1.2.9.0 实测）**：本机系统里只有现代
 `wwahost.exe`（10.0.20348.1）一个宿主二进制，但加载 6.2.x 清单时会**进入 Windows 8 兼容模式**：

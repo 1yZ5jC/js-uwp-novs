@@ -250,3 +250,373 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
   WinJS 1.0 / 1.0 RC 框架包安装与框架引用加载、无 PRI 清单接受度及 PS 3.0 运行
   `install.ps1` / `dump-logs.ps1` / `get-winjs.ps1` 仍待用户真机回传；`deploy-remote.ps1`
   未实测；无真 `pwsh` 7 环境。
+
+## 8. 应用能力（权限）管理实测记录（2026-12-24）
+
+- **范围**：新增 `tools\capabilities.ps1`（能力目录 42 项 + 按平台代次的元素/命名空间选择 +
+  清单生成/自检）；`new-manifest.ps1 -Capabilities` 与 `build-signed.ps1 -Capabilities`
+  （不传读 `project.json` 的 `capabilities.<平台>`，GUI 权限管理面板按平台写入）；GUI 主窗口
+  新增“权限管理”按钮与二级模态面板（按平台过滤、分组勾选、中文说明、受限项黄色高亮）。
+- **三代平台元素/命名空间方向（官方 schema + 真实系统包核准）**：
+  - win10：基础网络 = 无前缀 `<Capability>`（仅 internetClient/internetClientServer/
+    privateNetworkClientServer 三项）；库/通信账户 = `<uap:Capability>`（uap schema 枚举含
+    musicLibrary/picturesLibrary/videosLibrary/documentsLibrary/removableStorage/
+    sharedUserCertificates/userAccountInformation/appointments/contacts/phoneCall/
+    blockedChatMessages/chat 等）；设备 = `<DeviceCapability>`；受限/隐藏 =
+    `<rescap:Capability>`（xmlns:rescap + IgnorableNamespaces="rescap" 自动附加；`email`
+    属于受限能力，必须用 rescap，不在 uap 枚举中）。
+  - win81：基础网络/库/通信账户 = `<Capability>`；设备与 **8.1 新增的 contacts/appointments**
+    = `<DeviceCapability>`（实测部署栈只接受无前缀写法，详见下方“全量压力测试”）。
+  - win8/win8rp（Windows 8 包 schema）：`<Capability>` 枚举**共 10 项**（基础网络 3 + 库 4 +
+    removableStorage + enterpriseAuthentication + sharedUserCertificates，见官方
+    element-capability 页），设备能力一律 `<DeviceCapability>`（同页官方示例
+    `<DeviceCapability Name="webcam"/>`）；contacts/appointments 为 8.1 新增、8.0 不可用。
+- **踩坑（实测，0xC00CE014）**：windows10 schema 的 `<Capabilities>` 是**顺序模型**：
+  `CapabilityChoice{0,100}` → `CustomCapabilityChoice{0,1000}` → `DeviceCapability{0,1000}`——
+  `<DeviceCapability>` 必须位于块内**最后**。首版生成器把 `<DeviceCapability Name="webcam"/>`
+  放在 `<rescap:Capability Name="broadFileSystemAccess"/>` 之前，真实部署报
+  `0x80080204 / 0xC00CE014：根据父元素 Capabilities 的内容模型，元素 rescap:Capability 为意外元素`。
+  修正：生成器强制设备能力排到最后；`Test-NovsManifestCapabilities` 在清单生成后与包内自检各
+  校验一次顺序。**二次排查发现**：该顺序校验原用 `$n.Name` 判断元素名，但 PowerShell 的
+  XmlElement 适配器会优先返回 XML 属性 `Name`（即能力名），导致校验永不命中（构造误序清单实测
+  未被拦截）；已改用 `$n.get_Name()` / `$n.LocalName` 并复测：误序清单被正确拒绝、正确清单通过。
+  真实系统包对照（Microsoft.AccountsControl）：rescap 声明命名空间即可用、
+  无需加入 IgnorableNamespaces、可与 uap:Capability 混排（但都在 DeviceCapability 之前）。
+- **全量压力测试（2026-12-24，本机 Server 2022，隔离副本）**：对每个平台传入该平台**全部**
+  可用能力构建签名并安装，暴露出两处清单元素映射错误并已修复：
+  1. **win10 `email`**：原生成 `<uap:Capability Name="email" />`，`install.ps1` 部署失败：
+     `0x80080204 / 0xC00CE169`——`'email' 违反了 'documentsLibrary ... chat' 的 enumeration
+     约束`。官方 restricted capability 列表明确 email 属于受限能力；修正为
+     `<rescap:Capability Name="email" />`（自动附带 xmlns:rescap + IgnorableNamespaces），
+     实测安装成功。
+  2. **win81 `contacts` / `appointments`**：原生成 `<Capability Name="contacts" />`，部署失败：
+     `0x80080204 / 0xC00CE169`——`'contacts' 违反了 'internetClient ... removableStorage' 的
+     enumeration 约束`。候选写法逐一实测：`<Capability>` = 0xC00CE169；`<m2:Capability>` =
+     0xC00CE014（内容模型意外元素）；空 `<m2:DeviceCapability>` = 0xC00CE011（不能为空）；
+     **无前缀 `<DeviceCapability Name="contacts"/>` / `appointments` = 安装成功**。修正为
+     win81 下 contacts/appointments 生成 `<DeviceCapability>`（自动排到块末尾）。
+     （`bluetooth.rfcomm` / `bluetooth.genericAttributeProfile` / `humanInterfaceDevice` 在 8.1
+     下无前缀 `<DeviceCapability Name="..."/>` 实测安装成功；带 m2:Device 子元素的写法同样
+     可接受，但生成器采用更简的无子元素形式。）
+- **实测（本机 Server 2022，PowerShell 5.1）**：
+  - win10 包声明 `internetClient + musicLibrary + webcam + broadFileSystemAccess`（含 rescap
+    隐藏能力）：构建 exit 0，包内清单四元素/命名空间与顺序正确，`dist\win10\install.ps1`
+    **安装成功（Status=Ok、SignatureKind=Developer）并启动存活（WWAHost PID 在）**。
+  - win8 包声明 `internetClient + documentsLibrary + webcam`（`<DeviceCapability>`）：构建
+    exit 0，6.2 兼容栈安装成功（Status=Ok）——印证官方 8.0 schema 的设备能力方向。
+  - **全量能力矩阵（修复后）**：win10 全部 42 项、win81 全部 19 项、win8 全部 14 项、win8rp
+    全部 14 项均构建成功（exit 0，包内自检通过）；各自 `dist\<平台>\install.ps1` 安装成功
+    （Status=Ok、SignatureKind=Developer），注册能力数与声明数一致。
+  - GUI SelfTest：权限管理二级窗口 XAML 解析正常，能力目录 win10 可见 42 项 / win8 可见 14 项。
+  - 错误路径：未知能力名、win8 用 broadFileSystemAccess、win8 用 contacts 均在生成前明确报错。
+  - broadFileSystemAccess（“全部文件读取”）为隐藏/受限能力：侧载安装可用，但**运行时需用户在
+    “设置→隐私→文件系统”手动开启**；商店上架需人工审核。
+  - email 为受限能力（rescap）：侧载可安装，但商店上架通常不批准（Windows.ApplicationModel.Email
+    命名空间本身也限制普通开发者使用）。
+- **边界**：无真 8.0/8RP 机器，6.2 真机的 DeviceCapability 接受度仍以官方 schema 页与本机
+  6.2 兼容栈结果为依据、待真机最终确认；`deploy-remote.ps1 -Capabilities` 透传未实测。
+
+## 9. Windows 10 最低版本（MinVersion）约束与提醒（2026-12-24）
+
+- **背景**：Windows 10 权限（能力）受清单 `TargetDeviceFamily MinVersion` 限制，而原工具链
+  固定 `MinVersion="10.0.10240.0"`。低版本系统上声明较新能力可能安装失败或运行时拒绝授权，
+  需要明确提醒并提供提升最低版本的途径；修复不静默改动配置/清单的最低版本。
+- **官方版本规则（2026-12-24 核对官方元素/能力页）**：
+  - 元素基线：`<Capability>` / `<DeviceCapability>`（foundation）= 10240；
+    `<uap:Capability>` / `<uap2:Capability>` / `<rescap:Capability>` = 10586（1511）；
+    `<uap3:Capability>` = 14393（1607）；`<uap4:Capability>` = 15063（1703）；
+    `<uap6:Capability>` = 17134（1803）；`<uap7:Capability>` = 17763（1809）。
+  - 单项覆盖：`gazeInput` 17134（保留 `<DeviceCapability>`）、`broadFileSystemAccess` 17134、
+    `runFullTrust` 14393、`confirmAppClose` 15063、`appDiagnostics` 15063、
+    `appCaptureServices` 15063、`devicePortalProvider` 15063、`userDataTasks` 15063、
+    `unvirtualizedResources` 18362。`email` / `packageQuery` / `packageManagement` /
+    `appCaptureSettings` 等维持元素基线 10586，并在说明中提示 API 可能要求更高版本。
+  - 目录名修正：`diagnosticAccess` → 官方名 `appDiagnostics`；`userDataTasks` 由
+    `<rescap:Capability>` 更正为 `<uap4:Capability>`（官方通用能力，最低 15063）。
+- **实现**：`tools\capabilities.ps1` 新增元素/单项最低版本元数据与
+  `Get-NovsWin10MinVersionAnalysis`（`CurrentMinVersion` / `RequiredMinVersion` /
+  `NeedsRaise` / `RequiredItems` / `SuggestedCommand` / `BuildCommand`）及警告文案生成；
+  `new-manifest.ps1` 支持 `-MinVersion` 与 `-NoMinVersionWarning`，模板按解析值写入
+  `TargetDeviceFamily MinVersion`，按需注入 `xmlns:rescap` / `xmlns:uap4` 与
+  `IgnorableNamespaces`，生成后自检并在不足时 `Write-Warning`；`build-signed.ps1` 支持
+  `-MinVersion`（写入 `project.json` 的 `win10MinVersion`）、构建前提醒、向
+  `new-manifest.ps1` 透传、清单与包内自检核对 `MinVersion`，并在测试指引写入最低版本信息与
+  提醒；`tools\platforms.ps1` 的 win10 `ManifestDesc` / `TargetOs` / `BuildNotes` 同步说明；
+  `tools\test-guide-template.txt` 新增 `__MIN_OS_LINE__` / `__MIN_VERSION_WARN_LINE__`。
+  GUI（`tools\gui.ps1`）：主窗口新增“Win10 最低版本”输入框 `TxtWin10MinVersion` 与右侧
+  提示 `TxtWin10MinHint`（仅 win10 可编辑，切 8.x 禁用并保留配置）；权限管理窗口新增底部
+  最低版本提示 `TxtMinVersion` 与“提升最低版本”按钮 `BtnRaise`（仅 win10 显示，勾选变化
+  实时刷新，点击写入所需 `win10MinVersion` 并保存当前勾选）；主窗口 ① 生成清单 / ④ 打包
+  透传 `win10MinVersion`；`-SelfTest` 覆盖新控件。
+- **提升途径**：CLI `new-manifest.ps1 -Platform win10 -MinVersion x.y.z.q`（仅本次清单）/
+  `build-signed.ps1 -Platform win10 -MinVersion x.y.z.q`（并写回 `project.json`）；配置项
+  `tools\project.json` 的 `"win10MinVersion"`；GUI 主窗口输入框或权限管理“提升最低版本”。
+  优先级：`-MinVersion` > `win10MinVersion` > 默认 `10.0.10240.0`；非 win10 传 `-MinVersion`
+  明确报错。
+- **实测（2026-12-24，本机 Server 2022，隔离副本）**：
+  - `new-manifest.ps1 -Platform win10 -Capabilities 'musicLibrary,confirmAppClose'`：默认
+    10240 输出完整最低版本提醒（要求 10.0.15063.0，列出涉及能力与三种提升途径），清单生成
+    exit 0。
+  - `new-manifest.ps1 -Platform win10 -Capabilities 'userDataTasks,gazeInput,email' -MinVersion '10.0.17134.0'`：
+    清单含 `xmlns:uap4` + `xmlns:rescap` + `IgnorableNamespaces="rescap uap4"`、
+    `<uap4:Capability Name="userDataTasks" />`、`<rescap:Capability Name="email" />`、
+    `<DeviceCapability Name="gazeInput" />` 且 `MinVersion=10.0.17134.0`，无警告。
+  - `build-signed.ps1 -Platform win10 -Capabilities 'musicLibrary,confirmAppClose'`：默认
+    输出最低版本提醒后构建/签名成功（exit 0）；传 `-MinVersion 10.0.15063.0` 后无提醒、
+    `project.json` 写入 `win10MinVersion`、清单与包内 `TargetDeviceFamily MinVersion` 均为
+    10.0.15063.0、测试指引含最低版本行。
+  - GUI `-SelfTest`：XAML 解析与控件绑定通过，权限管理窗口 win10 可见 42 项 / win8 可见
+    14 项，最低版本提示与“提升最低版本”控件存在；主界面显示当前 `MinVersion` 与对照提示。
+  - **边界**：本机部署栈为 10.0.20348，旧 `MinVersion` + 新能力在本机仍可能安装成功，不能
+    仅凭本机安装成功判断版本约束；提醒/提升逻辑以官方文档版本规则为准。全量矩阵回归结果见
+    第 10 节（2026-12-24 续作）。
+
+---
+
+## 10. Win10 权限目录扩充 + 版本提示 + 旧版 Insider Preview 降级开发者选项（2026-12-24 续作）
+
+- **范围**（在 §8/§9 基础上继续完成；仍以 `tools\capabilities.ps1` 为能力/版本单一事实来源）：
+  1. **能力目录 42 → 54 项**：按用户给出的官方 schema 链接逐页核对并补齐缺失的官方枚举——
+     - `element-f-capability`（基础 `<Capability>`，win10）：`allJoyn`、`codeGeneration`；
+     - `element-uap-capability`：`objects3D`、`voipCall`；
+     - `element-uap2-capability`：`phoneCallHistoryPublic`、`spatialPerception`（10586）；
+     - `element-uap3-capability`：`backgroundMediaPlayback`、`userNotificationListener`、`remoteSystem`（14393）；
+     - `element-uap4-capability`：`offlineMapsManagement`（15063）＋原有 `userDataTasks`；
+     - `element-uap6-capability`：`graphicsCapture`（17134）；
+     - `element-uap7-capability`：`globalMediaControl`（17763）＋ `gazeInput` 的 uap7 写法（目录仍用
+       `DeviceCapability` + 17134，官方 API 文档推荐；见 §8 坑 3）；
+     - `element-f-devicecapability` / `element-rescap-capability`：设备与受限能力沿用原目录（已有）。
+     - 新增分类 **“Win10 新式能力元素（uap2/uap3/uap4/uap6/uap7）”**（原 `userDataTasks` 从 comm 移入）；
+       基础能力分类标题更新为“基础能力（无前缀 `<Capability>`：网络 / allJoyn / codeGeneration）”。
+  2. **动态命名空间注入**：`New-NovsCapabilitiesXml` 由原来只跟踪 `rescap`/`uap4` 改为按元素前缀
+     跟踪 `rescap/uap2/uap3/uap4/uap6/uap7`（`NeededNamespaces`）；`new-manifest.ps1` 按需注入
+     `xmlns:uapN` 并把前缀加入 `IgnorableNamespaces`（如 `uap2 uap3 uap4 uap6 uap7 rescap`）。
+     `uap:Capability` 的 `xmlns:uap` 仍由模板固定声明。`Get-NovsCapabilityElementMinOs` 既有基线不变。
+  3. **版本提示（CUI + GUI）**：
+     - `capabilities.ps1` 新增 `Get-NovsWin10ReleaseTable`（10240=1507 … 19045=22H2 共 14 条）、
+       `Get-NovsWin10VersionLabel`（版本号→“Windows 10 版本 1703（创意者更新）”；<10240 标注
+       “旧版 Insider Preview 构建…仅开发测试”；未知→“自定义/预览构建”）、
+       `Test-NovsWin10InsiderPreviewVersion`、`Get-NovsWin10HostOsInfo`（本机 OS 版本/名称）。
+     - CUI：`new-manifest.ps1` / `build-signed.ps1` 的最低版本行/警告/测试指引附发行版名；
+       `build-signed.ps1` 增加“版本提示：本机 OS 10.0.20348.0（…）≥ MinVersion（满足安装前提）”。
+     - 新增只读 CUI 命令 `tools\win10-versions.ps1`：本机 OS + 当前配置 + 发行版对照表 +
+       54 项能力最低版本表；`-Capability a,b` 筛选；`-Json` 结构化输出。
+     - GUI：主界面“Win10 最低版本”右侧提示带发行版名；“Win10 版本对照”按钮把版本表/本机 OS/
+       当前 MinVersion 写入日志；权限管理底部提示带发行版名；能力项 ToolTip 含元素/最低版本/发行版。
+  4. **旧版 Insider Preview 降级开发者选项**：新增 `-AllowInsiderDowngrade`（`new-manifest.ps1`、
+     `build-signed.ps1`）/ `project.json` 的 `win10InsiderDowngrade` / GUI 复选框
+     **“旧版 Insider Preview 开发（降级开发者选项）”**（主窗口，仅 win10 可勾选，右侧有短提示）。
+     - `Resolve-NovsWin10MinVersion` 增加 `-AllowInsiderDowngrade`：启用后下限从 10240 放宽到
+       **10.0.9841.0**（最早的 Windows 10 Technical Preview 构建）；未启用时低于 10240 报错并提示该选项；
+       高于 MaxVersionTested 19045 仍拒绝；低于 9841 即使启用也拒绝。
+     - `Get-NovsWin10MinVersionAnalysis` 增加 `AllowInsiderDowngrade` / `DowngradeActive` 字段；
+       `Get-NovsWin10MinVersionWarningText` 在启用降级时改为输出**降级开发提醒**（不要求提升，
+       说明低于文档最低版本的风险 + 如何回到正式支持范围），否则保持原“提升”警告（新增第 4 条途径提示）。
+     - `build-signed.ps1` 传 `-AllowInsiderDowngrade` 时写入 `project.json` 的
+       `win10InsiderDowngrade=true`（显式 `:$false` 写回 false；不传沿用配置）；`new-manifest.ps1`
+       不传开关时读 `project.json`；GUI `Sync-FromUi` 保存 `win10InsiderDowngrade` 并把开关透传给
+       `Resolve`/`Analysis`；权限管理窗口的提示/按钮读取该配置（`Get-NovsWin10InsiderDowngradeSetting`）。
+     - 测试指引的 `__MIN_OS_LINE__`/`__MIN_VERSION_WARN_LINE__` 在降级时输出降级文案。
+  5. **其它**：`platforms.ps1` 的 win10 `ManifestDesc`/`BuildNotes` 同步（uap2–uap7、版本对照、
+     降级选项）；`tools\project.json` 在收尾时恢复默认（platform=win10、无能力、无 win10MinVersion /
+     win10InsiderDowngrade）。
+- **实测（2026-12-24，Server 2022 10.0.20348，PowerShell 5.1）**：
+  - 新元素清单：`new-manifest.ps1 -Platform win10 -Capabilities allJoyn,codeGeneration,objects3D,voipCall,
+    phoneCallHistoryPublic,spatialPerception,backgroundMediaPlayback,userNotificationListener,remoteSystem,
+    offlineMapsManagement,userDataTasks,graphicsCapture,globalMediaControl -MinVersion 10.0.17763.0`
+    → exit 0；清单含 `xmlns:uap2/3/4/6/7` + `IgnorableNamespaces="uap2 uap3 uap4 uap6 uap7"`、
+    `<Capability Name="allJoyn"/>`/`codeGeneration`、`<uap:Capability>` objects3D/voipCall、
+    uap2/uap3/uap4/uap6/uap7 对应元素；自检通过。
+  - 提醒：默认 10240 + `backgroundMediaPlayback,graphicsCapture` → WARNING 要求 10.0.17134.0
+    （带发行版名“Windows 10 版本 1803（2018 年 4 月更新）”、涉及能力、风险、4 条途径）；exit 0。
+  - 降级正反例：`-MinVersion 10.0.10166.0` 未启用降级 → exit 1（报错提示 `-AllowInsiderDowngrade`）；
+    启用 `-AllowInsiderDowngrade` → exit 0（降级提醒 + 清单 MinVersion=10.0.10166.0）；
+    `-MinVersion 10.0.9800.0 -AllowInsiderDowngrade` → exit 1（低于 9841 下限）。
+  - 构建/安装：`build-signed.ps1 -Platform win10 -Capabilities <13 项新能力> -MinVersion 10.0.17763.0`
+    → 构建签名成功、安装成功、`Get-AppxPackageManifest` 能力 13 项、启动存活（WWAHost）；
+    **全量 54 项** → 构建/安装成功、能力计数 54、Status=Ok（本机 10.0.20348 部署栈接受全部 54 项含 uap2–uap7）；
+    `-AllowInsiderDowngrade -MinVersion 10.0.10166.0 -Capabilities backgroundMediaPlayback,graphicsCapture`
+    → 构建成功、`project.json` 写 `win10MinVersion=10.0.10166.0` + `win10InsiderDowngrade=true`、
+    测试指引含降级提醒 → 本机安装成功（本机 20348 ≥ 10166）。
+  - 版本提示：`win10-versions.ps1` 全量/`-Capability confirmAppClose,gazeInput`/`-Json` 正常（54 项、
+    本机 OS 10.0.20348.0、当前配置）；GUI `-SelfTest` 通过（win10 可见 54 项 / win8 14 项；版本标签
+    10.0.15063.0→1703、10.0.10166.0→旧版 Insider Preview；降级复选框/版本对照按钮存在）。
+  - 回归：默认配置（win10、无能力、MinVersion 10240）重建四平台 dist 产物成功（win81/win8/win8rp/win10），
+    win10 默认包安装成功、启动存活（WWAHost）。
+  - **坑**：`apply_patch` 修改后 `.ps1` 的 UTF-8 BOM 会丢失 → PowerShell 5.1 把中文按 ANSI 读产生
+    语法错误（用户直接 `.\gui.ps1` 实测报错）——编辑脚本后必须补 BOM 并复验语法（与 README
+    “脚本必须带 BOM”一致）；本次已修复并复验。
+  - **边界**：本机 10.0.20348 可接受 54 项能力，不代表旧版 Insider Preview 真机；真实 9841–10166 预览版
+    的部署栈/能力支持未实测（按官方文档规则实现提醒与放宽）；`-AllowInsiderDowngrade` 仅开发测试用途。
+
+---
+
+## 11. GUI 终端滚动修复 + 不可用能力置灰 + Insider Preview 开发（解锁新版本功能集）+ uap11（2026-12-24 续）
+
+- **背景**：用户反馈 ① GUI 日志终端“固定左下角”，上翻后被拉回底部；② “Insider Preview 开发”应做成
+  “往上加一个大版本解锁新功能集”，同时也能“只解锁能力、不改版本”；③ 不可用能力应置灰。
+- **① 日志滚动修复（gui.ps1 timer tick）**：原实现每个 250ms tick 都 `$TxtLog.ScrollToEnd()`（只要 Text 非空），
+  用户上翻历史立刻被拉回底部。改为：本 tick 有新增日志时，先用 `PART_ContentHost` 的 ScrollViewer 判断
+  “追加前是否停在底部”（`VerticalOffset >= ScrollableHeight - 2`），只有停在底部才 `ScrollToEnd`；
+  空闲 tick 不再滚动；用户上翻后新日志到来也不会强行拉回。实测：GUI 启动正常、日志追加/自检通过。
+- **② 不可用能力置灰（gui.ps1 `Update-NovsCapsAvailability`）**：权限管理面板按当前 `MinVersion` 逐项比较
+  `Get-NovsCapabilityMinOs`：要求 > 当前 → 复选框 `IsEnabled=$false`（WPF 自动灰显）+ ToolTip 写“⛔ 当前不可用…
+  需 MinVersion ≥ X”；已保存/已勾选但版本不足的项保留可点（可取消勾选 + 风险提示）；勾选后点“提升最低版本”
+  或改主界面 MinVersion → 重新解锁；“全部取消勾选”后恢复置灰；启用 Insider Preview 开发 → 全部解锁。
+  实测：默认 10240 下 56 项中置灰 38 项 / 可用 18 项（uap11 两项也在置灰列）；Insider 开启后置灰 0 项。
+- **③ Insider Preview 开发（解锁新版本功能集）**：原“旧版 Insider Preview 降级开发者选项”扩展为双向：
+  - 仍是 `-AllowInsiderDowngrade` / `project.json` 的 `win10InsiderDowngrade` / GUI 复选框（文案改为
+    **“Insider Preview 开发（解锁新版本功能集）”**）。
+  - **解锁能力**：`Update-NovsCapsAvailability -AllowInsider` → 不再置灰，全部可勾选；能力不足时仍输出
+    Insider Preview 开发提醒（不再要求提升）。
+  - **上限上移**：`Resolve-NovsWin10MinVersion` 启用时上限从 19045 → **10.0.26100.0**（`Get-NovsWin10InsiderMaxVersionTested`），
+    下限仍 9841；未启用时 >19045 报错并提示该选项。
+  - **版本表扩展**：`Get-NovsWin10ReleaseTable` 增加 Windows 11 大版本 22000（21H2）/22621（22H2）/22631（23H2）/
+    26100（24H2），行加 `Family` 字段（Windows 10 / Windows 11），`Get-NovsWin10VersionLabel` 支持
+    “Windows 11 版本 21H2（初始版本）”；新增 `Get-NovsWin10NextMajorVersion`（“下一个大版本”查询）；
+    主界面 Insider 提示/成功态 hint 显示“可上移一个大版本到 10.0.22000.0（Windows 11 版本 21H2）”。
+  - **uap11 新能力**：新增 `graphicsCaptureProgrammatic`、`graphicsCaptureWithoutBorder`（`uap11:Capability`，
+    `http://schemas.microsoft.com/appx/manifest/uap/windows10/11`，最低 **10.0.19645.0**，Windows 10 预览构建）；
+    `Get-NovsCapabilityElementMinOs` / `Get-NovsCapabilityNamespace` / `New-NovsCapabilitiesXml` 的 `nsOrder`
+    与正则 / `new-manifest.ps1` 的 xmlns 注入全部支持 uap11；能力目录 54 → **56 项**。
+  - **MaxVersionTested 动态化**：`new-manifest.ps1` 模板改为占位符 `__WIN10_MAXVERSION__`（默认 19045；
+    Insider 开启且 MinVersion > 19045 时 = MinVersion）；`build-signed.ps1` 计算 `$win10MaxVersion` 并
+    在清单校验/包内自检新增 MaxVersionTested 必须相等的断言；消息/测试指引同步。
+  - 文案：`Get-NovsWin10MinVersionWarningText` 的 Insider 分支改为“Insider Preview 开发提醒（已启用
+    「Insider Preview 开发」选项）… 能力已解锁…”；报错提示、build-signed/new-manifest 输出、测试指引同步更新。
+- **实测（2026-12-24，Server 2022 10.0.20348）**：
+  - 标签/解析：`Get-NovsWin10VersionLabel 10.0.22000.0 → Windows 11 版本 21H2（初始版本）`；
+    未启用 insider 时 `Resolve -MinVersion 22000/26100` 报错并提示该选项；启用后返回 22000/26100；
+    `27000` 被拒（>26100）；`19645` 启用后可解析。
+  - 清单：`new-manifest -Capabilities graphicsCaptureProgrammatic,graphicsCaptureWithoutBorder -MinVersion 10.0.19645.0 -AllowInsiderDowngrade`
+    → exit 0，含 `xmlns:uap11` + `IgnorableNamespaces="uap11"`、`<uap11:Capability …/>`、Min/Max=19645；
+    `-MinVersion 10.0.22000.0 -AllowInsiderDowngrade` → MaxVersionTested=22000。
+  - 构建/安装：uap11 两项 + 19645 → 构建成功、本机安装成功（caps=2、Min/Max=19645）；22000 构建成功
+    （Min/Max=22000），本机 20348 安装被拒 **0x80073CFD**（低于 MinVersion，属预期，需真 Windows 11）；
+    `-MinVersion 10.0.10240 -Capabilities graphicsCaptureProgrammatic`（Insider 开启）→ 构建成功 + Insider
+    开发提醒 → 本机安装成功（caps=1、Min=10240/Max=19045，验证“只解锁不改版本”）；未启用 insider 时
+    同样输入走普通提醒+置灰路径。
+  - GUI 自检：Insider 关 → 置灰 38 项（56 项可见）；Insider 开（project.json win10InsiderDowngrade=true）→ 置灰 0 项；
+    复选框/提示文案/版本对照按钮正常。`win10-versions.ps1 -Json` → caps=56、releases=18。
+  - 收尾：恢复默认 project.json（platform=win10、version=1.2.9.0、无能力、无 win10MinVersion/win10InsiderDowngrade），
+    重建四平台 dist 成功，安装 win10 默认包（Status=Ok、caps=0、Min=10240/Max=19045）。
+  - **边界**：22000+ 需真 Windows 11 才能装（本机被拒属预期）；真实旧 Insider Preview 真机未验证；
+    uap11 最低版本 19645 取自官方文档“Windows 10（内部版本 19645）”。`apply_patch` 后仍须补脚本 BOM（沿用 §10 坑）。
+
+---
+
+## 12. 版本对照归 Windows 11 + 不可用能力醒目显示 + 图标来源可选（2026-12-24 续）
+
+- **① 版本对照：22000+ 归为 Windows 11**
+  - `win10-versions.ps1`：对照表按 `Family` 字段输出 —— `10.0.22000.0 → Windows 11 21H2`、`22621 → Windows 11 22H2`、
+    `22631 → Windows 11 23H2`、`26100 → Windows 11 24H2`（此前硬编码 `Windows 10 ` 前缀，22000+ 被误标为 Windows 10）；
+    表头改“Windows 10 / Windows 11 发行版 ↔ 版本号对照表”；说明行注明“22000+ 属 Windows 11 大版本”；能力表“发行版”列
+    同时去掉 Windows 10/11 前缀。
+  - GUI “Win10/11 版本对照”按钮（原“Win10 版本对照”）：日志逐行用 `Get-NovsWin10VersionLabel` 输出
+    “Windows 10 版本 1703（创意者更新）”/“Windows 11 版本 21H2（初始版本）”；提示行补 22000/22621/22631/26100=Win11。
+  - 版本标签（`Get-NovsWin10VersionLabel`）此前已用 `Family`，本次只修对照表输出/按钮名。
+- **② 不可用能力“更明显”**
+  - 权限管理面板：置灰项文字后直接追加 **`⛔ 当前不可用（需 ≥ 10.0.10586.0）`**；已选但版本不足 → `⚠ 已选 · 需 ≥ x`；
+    Insider 解锁 → `🔓 已解锁 · 需 ≥ x`；可用项恢复原文字。仍禁用/禁用灰显 + ToolTip 详细说明。
+  - 新增窗口内顶部汇总条 `TxtAvail`（黄/绿字）：`当前 MinVersion=10.0.10240.0（…）：可用 18 项 / ⛔ 不可用 38 项
+    （已置灰并在文字后标 ⛔）…`；Insider 开启时显示“已解锁全部 56 项”；全可用时绿色“全部 56 项可用”。
+  - 自检新增输出：汇总条文本 + 置灰项示例文字（`musicLibrary — 音乐库   ⛔ 当前不可用（需 ≥ 10.0.10586.0）`）。
+- **③ 生成图标可选来源（自己的图片 / 本程序生成）**
+  - `tools\make-icons.ps1` 新增参数：`-SourceImage <一张图片>`（PNG/JPG/BMP：居中裁方形 + 高质量双三次缩放生成
+    30/44/50/150 全部方形图标；启动屏 620×300 按比例居中适配）、`-SourceDir <目录>`（同名文件优先，缺的用
+    `-SourceImage` 或程序生成兜底）、`-Background <#hex>`（启动屏底色，默认 #1f2430）；默认行为不变（程序生成 JS 圆角图标）。
+    输出逐行标注 `[自有图片]` / `[程序生成]`，结尾统计“自有图片 N 个 / 程序生成 M 个”。
+  - GUI “② 生成图标”：新增来源选择模态窗口（`New-NovsIconSourceWindow` / `Show-NovsIconSourceWindow`）——
+    单选“由本程序生成默认图标” / “用我自己的图片生成”；后者含路径框 + 浏览…（OpenFileDialog，PNG/JPG/BMP 过滤）+
+    确定并生成/取消；确认后 `Invoke-Tool make-icons.ps1 -SourceImage <路径>`（或默认无参）。
+  - GUI 自检新增：来源选择窗口控件齐全（RbGenerate/RbCustom/TxtIconPath/BtnIconOk 等）。
+- **实测（2026-12-24）**：
+  - `win10-versions.ps1`：Release 列 22000 起显示 `Windows 11 21H2/22H2/23H2/24H2`；`-Json` releases=18。
+  - make-icons：`-SourceImage`（400×300 测试图）→ 输出 7 个文件尺寸 44/150/30/150/30/50/620×300 全对，`[自有图片] 7 个`；
+    `-SourceDir`（只放 Square150x150Logo.png + SplashScreen.png）→ 2 自有 + 5 程序生成兜底；
+    默认模式恢复 `src\images` 7 个默认文件（尺寸/字节与原来一致）。
+  - GUI 自检通过：置灰 38 / 可用 18 汇总条、置灰项示例文字含 ⛔、图标来源窗口控件齐全。
+  - **坑（本次踩到）**：用 `[regex]::Replace($text, pattern, $replacement)` 且替换串里含 `$_`（如 `$_.IsEnabled`）时，
+    .NET 会把 `$_` 当成“整个输入串”展开 → 整份脚本被注入副本（gui.ps1 一度膨胀到 1927 行）。已按插入边界精确还原为
+    978 行并复核（函数/调用各一份）；后续批量替换含 `$` 的文本一律用 `String.Replace` 或先转义（`$_` → `$$_`）。
+
+---
+
+## 13. 第二次点击“弹窗按钮”卡死（Application.ShutdownMode，2026-12-24 修复）
+
+- **现象**：GUI 主窗口点“权限管理”（或“② 生成图标”）第一次正常弹窗；关掉后**第二次点击** → 主窗口变灰不可用、
+  没有任何窗口出现 → 像卡死。UI 线程其实还在 modal 消息循环里（`Responding=True`），但 `ShowDialog` 立即返回。
+- **排查**：临时 trace 显示第二次 `New-NovsCapabilitiesWindow` 正常（checks=56、XAML loaded），但 `$w2.ShowDialog()`
+  2ms 就返回且 `IsLoaded=False`；同时 `[System.Windows.Application]::Current` 变成 **null**、`Dispatcher.HasShutdownStarted`
+  之外 Application 状态全空。第一次点击时 `Application.Windows.Count=0`（主窗口在 ShowDialog 前用 XamlReader 创建，未计入
+  Application.Windows）→ 弹窗时 count=1 → 对话框关闭后 count=0 → 触发默认 `ShutdownMode=OnLastWindowClosed` 的
+  Application 关闭 → 之后 `ShowDialog` 直接返回、主窗口保持 disabled。
+- **根因**：`System.Windows.Application` 默认 `ShutdownMode = OnLastWindowClosed`；本工具链直接在脚本里
+  `$win.ShowDialog()` 而未调用 `Application.Run()`，主窗口不进 `Application.Windows`，第一个对话框关闭即被当成
+  “最后一个窗口关闭” → Application 关停。
+- **修复**（gui.ps1，创建 Application 之后立即）：
+  `[System.Windows.Application]::Current.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown`
+  （由主窗口关闭来结束进程；窗口本来就在 `$win.ShowDialog()` 返回后脚本结束）。
+- **验证**（UIAutomation 驱动真实 GUI 窗口）：修复前第二次点击 → 主窗口 en=False、无对话框窗口；
+  修复后 权限管理 连开 2 次（hwnd 1836420 → 1901956）、生成图标 连开 2 次（6095656 → 6161192）均正常出现并可用“取消”关闭；
+  应用状态保持 `OnExplicitShutdown`。GUI `-SelfTest` 通过。
+- **经验**：用 PowerShell + WPF 手写 GUI（`Application` + `ShowDialog`）时务必显式设 `OnExplicitShutdown`，
+  否则第一个被关闭的窗口（若它被视为 last window）会悄悄触发 Application 关停——表现为“第一次正常、第二次卡死”。
+
+---
+
+## 14. 校正：`uap:Capability` 基线改回 10240（1507）说明（2026-12-24）
+
+- **用户指出**：“uap:Capability 在 1507 就支持了”。复核如下：
+  - 官方 `element-uap-capability` 页仍写“最低 OS 版本 Windows 10 版本 1511（内部版本 10586）”——此前我们据此把
+    `<uap:Capability>` 基线设为 10586。
+  - `What's different in Windows 10` 页：**`uap` 命名空间（uap/windows10）为 Build 10240 / 1507 新增**；10586
+    新增的是 `uap2`、`f2`。即 uap 命名空间本身 1507 就有。
+  - 1507 时代真实清单旁证：Linphone Windows 10（`TargetDeviceFamily MinVersion="10.0.10069.0"
+    MaxVersionTested="10.0.10240.0"`）使用 `<uap:Capability Name="contacts"/>`、`<uap:Capability Name="voipCall"/>`、
+    `<uap:Capability Name="removableStorage"/>`。
+  → 结论：`<uap:Capability>` 元素基线按 **10.0.10240.0（1507）** 计；其余不变（uap2/rescap=10586、uap3=14393、…）。
+- **改动**：
+  - `tools\capabilities.ps1`：`Get-NovsCapabilityElementMinOs 'uap:Capability'` 10586 → **10240**（注释记录依据与官方页矛盾）；
+    头部基线注释同步。
+  - 影响：库/通信类 15 项（musicLibrary、picturesLibrary、videosLibrary、removableStorage、documentsLibrary、
+    objects3D、contacts、appointments、chat、phoneCall、userAccountInformation、blockedChatMessages、voipCall、
+    sharedUserCertificates、enterpriseAuthentication）在默认 MinVersion=10240 时不再“不可用”。
+    默认 10240 下由 **可用 18 / 置灰 38 → 可用 33 / 置灰 23**（仍置灰 23 项：gazeInput 17134、uap2–uap11 现代能力 11 项、
+    rescap 11 项）。Insider 开启仍全部解锁。
+  - 文档：README / 使用说明书 的基线描述同步；置灰示例改用 `backgroundMediaPlayback — 后台媒体播放 ⛔ 当前不可用（需 ≥ 10.0.14393.0）`；
+    计数 23/33（§12 里的 38/18 为当时 uap=10586 的历史记录）。
+- **验证**：GUI `-SelfTest` → “置灰 23 项”、汇总条“可用 33 项 / ⛔ 不可用 23 项”、示例 `gazeInput — 视线追踪 ⛔ 当前不可用（需 ≥ 10.0.17134.0）`；
+  `new-manifest.ps1 -Platform win10 -Capabilities musicLibrary,contacts,removableStorage`（默认 10240）→ “最低版本满足所选能力要求”
+  无警告；`-Capabilities backgroundMediaPlayback` → 仍提醒要求 10.0.14393.0；`win10-versions.ps1 -Json`：musicLibrary/contacts=10240、
+  backgroundMediaPlayback=14393、graphicsCaptureProgrammatic=19645。
+- **边界**：无真 1507 机器可测——依据为命名空间发布表 + 1507 时代真实清单；官方 element 页仍标 1511，若日后证实必须 10586，
+  只需把该行改回。`rescap:Capability` 官方页同样标 1511（而 rescap 命名空间也在 10240 新增）——本次未动，待确认。
+
+---
+
+## 15. 校正：`rescap:Capability` 基线改回 10240（1507）——但按 `Name` 逐项看引入版本（2026-12-24）
+
+- **用户指出**：`rescap:Capability` 同样可在 Windows 10 1507（10240）使用，但受限于具体权限名（Name 值）；命名空间在
+  1507 的 XSD（FoundationManifestSchema.xsd / RestrictedCapabilitiesManifestSchema.xsd）中已存在，官方 element 页
+  与 uap 一样统一标 1511 并不准确。1507 时代原生可用的受限权限名如 inputInjectionBrokered、
+  extendedBackgroundTaskTime、enterpriseDataPolicy（用户举例写作 enterpriseDataProtection——文档里的受限能力名是
+  enterpriseDataPolicy；另有 uap7:EnterpriseDataProtection 扩展元素为 1809，属另一回事）；后期新增名在 1507 无效
+  （broadFileSystemAccess 1803、runFullTrust 1607、confirmAppClose/appDiagnostics/… 1703 等）。
+- **复核依据**：`EmailManager`、`AppCaptureSettings`、`PackageManager` 的 API 文档均标注 “introduced in 10.0.10240.0”
+  （email / appCaptureSettings / packageQuery / packageManagement 对应 1507 可用）；我们已从 microsoft/msix-packaging
+  下载 2015/Threshold 版 RestrictedCapabilitiesManifestSchema.xsd 确认 rescap 元素 1507 已有，但 XSD 的 Name 只是
+  通用字符串（pattern），不含名字清单——故 1507 可用性按 API 引入版本与用户提供名单判断。
+- **改动**：`tools\capabilities.ps1` 的 `Get-NovsCapabilityElementMinOs 'rescap:Capability'` 10586 → **10240**；头部基线注释同步。
+  **逐名称覆盖保持不变**（这些就是“后期新增名”，不受基线影响）：
+  broadFileSystemAccess 17134、runFullTrust 14393、confirmAppClose 15063、appDiagnostics 15063、appCaptureServices 15063、
+  devicePortalProvider 15063、unvirtualizedResources 18362。
+- **影响**：未单独覆盖的 4 个受限能力（email、appCaptureSettings、packageQuery、packageManagement）归 1507 可用 →
+  默认 10240 下 **可用 37 / 置灰 19**（原 33 / 23，即 §14 的数字）；仍置灰 19 项 = gazeInput 17134 + uap2–uap11 现代能力 11 项 +
+  rescap 后期名称 7 项。目录仍 56 项（未新增名称；如需把 inputInjectionBrokered / extendedBackgroundTaskTime /
+  enterpriseDataPolicy 等加入 GUI 目录可再补，需逐项验证部署）。
+- **验证**：GUI `-SelfTest` → “置灰 19 项”、汇总条“可用 37 项 / ⛔ 不可用 19 项”、示例 `gazeInput — 视线追踪 ⛔ 当前不可用（需 ≥ 10.0.17134.0）`；
+  `new-manifest -Capabilities email,packageQuery,packageManagement,appCaptureSettings`（默认 10240）→ 所需最低 10240、无警告；
+  `build-signed` 同能力 → 构建 + 本机安装成功（caps=4、Min=10240/Max=19045）；`runFullTrust` 仍提醒要求 14393；随后重建并安装默认 win10 包（caps=0）。
+- **边界**：无真 1507 机器可测；依据为 API 文档 “introduced in 10.0.10240.0” + 2015 XSD + 用户信息。若某名称在 1507 的真实
+  可用性有出入，只需调该条目 MinOs。商店审核说明：rescap 上架需人工特批，侧载不受限（与用户说明一致）。

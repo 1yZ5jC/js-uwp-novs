@@ -24,6 +24,8 @@ param(
   # 签名时间戳（透传 build-signed.ps1；-Timestamp 用默认公开服务器，-TimestampServer 指定并启用）
   [string]$TimestampServer = '',
   [switch]$Timestamp,
+  # 应用能力（权限）声明（透传 build-signed.ps1；不传则读 project.json 的 capabilities.<平台>）
+  [string[]]$Capabilities,
   [string]$RemoteDir = 'C:\NoVSDeploy'
 )
 
@@ -37,6 +39,7 @@ if ($Version) { $buildArgs.Version = $Version }
 if ($UseWinJS) { $buildArgs.UseWinJS = $true }
 if ($Timestamp) { $buildArgs.Timestamp = $true }
 if ($TimestampServer) { $buildArgs.TimestampServer = $TimestampServer }
+if ($Capabilities) { $buildArgs.Capabilities = $Capabilities }
 & (Join-Path $PSScriptRoot 'build-signed.ps1') @buildArgs | Out-Null
 
 $pj = Get-Content (Join-Path $PSScriptRoot 'project.json') -Raw -Encoding UTF8 | ConvertFrom-Json
