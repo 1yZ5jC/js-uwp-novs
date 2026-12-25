@@ -200,25 +200,29 @@
      时起止点就是 logArea 本身，用 offset 换算行号（起点 offset 是下一行索引，终点 offset 要减 1）。
      折叠光标（只点了一下、没有选中任何文字）不算选区，返回 null，让调用方按“无选区”处理。 */
   function selectionLineRange() {
+    var count = 0;
+    try { count = logArea.children.length; } catch (eCnt) { return null; }
+    if (count === 0) { return null; }
+    /* lineIndex 必须声明在函数体顶层，不能写进下面的 try 块：ES5 严格模式（真 Win8.0 的
+       IE10 宿主严格按规范）禁止块内函数声明，整个脚本会被判语法错误、一行都不执行。
+       Server 2022 的兼容宿主引擎较新会放行，真机才暴露，所以这里单独留注释。 */
+    function lineIndex(node, offset, isEnd) {
+      if (node === logArea) {
+        if (isEnd && offset > 0) { offset = offset - 1; }
+        return (offset >= count) ? count - 1 : (offset < 0 ? 0 : offset);
+      }
+      var n = node;
+      while (n && n.parentNode !== logArea) { n = n.parentNode; }
+      if (!n || n.nodeType !== 1) { return -1; }
+      for (var i = 0; i < count; i++) {
+        if (logArea.children[i] === n) { return i; }
+      }
+      return -1;
+    }
     try {
       var sel = window.getSelection ? window.getSelection() : null;
       if (!sel || sel.rangeCount === 0) { return null; }
       try { if (sel.isCollapsed) { return null; } } catch (eCol) { }
-      var count = logArea.children.length;
-      if (count === 0) { return null; }
-      function lineIndex(node, offset, isEnd) {
-        if (node === logArea) {
-          if (isEnd && offset > 0) { offset = offset - 1; }
-          return (offset >= count) ? count - 1 : (offset < 0 ? 0 : offset);
-        }
-        var n = node;
-        while (n && n.parentNode !== logArea) { n = n.parentNode; }
-        if (!n || n.nodeType !== 1) { return -1; }
-        for (var i = 0; i < count; i++) {
-          if (logArea.children[i] === n) { return i; }
-        }
-        return -1;
-      }
       var a = -1, b = -1;
       try {
         var rg = sel.getRangeAt ? sel.getRangeAt(0) : null;

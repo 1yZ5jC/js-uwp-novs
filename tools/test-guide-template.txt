@@ -105,7 +105,8 @@ __BUILD_NOTES__
      .\dump-logs.ps1
    桌面生成 novs-diag.txt（系统版本、包状态、TWinUI/AppX 部署/AppModel 事件、boot-log.txt、
    Application 日志、WWAHost 记录等）。
-2. 应用黑匣子日志路径（存在=devconsole.js 至少执行过；不存在=脚本没跑到）：
+2. 应用黑匣子日志路径（存在=devconsole.js 至少执行过；不存在=脚本没跑到：
+   检查包内 JS 是否带 UTF-8 BOM，以及 'use strict' 文件中是否有 try/if/for 等块内 function 声明）：
      %LOCALAPPDATA%\Packages\NoVS.JSUWP.Demo_p9r4cy8wx3svc\LocalState\boot-log.txt
 3. 反馈时请附：系统确切版本（运行 winver）、安装方式（脚本/手动）、novs-diag.txt、
    出问题画面截图（特别是顶部红色横幅/控制台内容）以及本指引的验收结果。
@@ -116,11 +117,16 @@ __BUILD_NOTES__
   js/main.js，两个 <script src> 位于 </body> 前，无内联 <script>/内联事件；纯 ES5，CSS 兼容 IE10。
 - 构建统一由 tools\build-signed.ps1 完成（不再有 Windows 8 专用构建/交付流程）：
   清理残留 PRI/priconfig/旧 Win8 专用页 → 共用页自检 → 生成清单（末尾带平台标记）→
-  全部 js/html/css 补 UTF-8 BOM → 清单校验 → 8.x 兼容性检查 → 纯 PowerShell pack.ps1(classic) →
+  全部 js/html/css 补 UTF-8 BOM → 清单校验 → 8.x 兼容性检查（含 ES5 严格模式块内 function 声明
+  词法拦截）→ 纯 PowerShell pack.ps1(classic) →
   signtool 签名（x64/x86 按宿主架构自动选）→ 包内自检（清单/标记/版本/BOM/无 PRI/外链页）→
   同步 dev.cer、install.ps1、dump-logs.ps1 并生成本指引（末尾带平台标记）。
 - 包内不含 resources.pri / priconfig.xml / default-win8.html / WinJS 内置拷贝；包内文本文件（default.html、
   css/default.css、js/devconsole.js、js/main.js）全部带 UTF-8 BOM（8.x 注册期预编译 JS 字节码必需）。
+- 8.x 兼容性静态检查：tools\check-80compat.ps1 除 ES6+ 语法/API 与现代 CSS 外，还做 JS 词法扫描，
+  拦截 'use strict' 文件里 try/if/for 等块内的 function 声明——ES5 严格模式禁止块内函数声明，
+  真 Win8.0 的 IE10 会把整个脚本判语法错误、一行都不执行，而较新引擎（如本机 Server 2022 的
+  兼容宿主）会放行，所以必须由构建期静态检查拦住。
 - WinJS 官方框架包方案（仅 win81/win8/win8rp——应用真的使用 WinJS 时）：tools\WinJS\ 固定存放
   Microsoft 官方签名框架包；build-signed.ps1 -UseWinJS 校验 SHA256/身份/版本/Framework/签名后
   复制到 dist\<平台>\deps\；install.ps1 先检查清单 PackageDependency 并在缺失/过旧时安装 deps\

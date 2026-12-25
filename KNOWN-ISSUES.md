@@ -730,3 +730,20 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
     `InstallLocation=C:\Program Files\WindowsApps\NoVS.JSUWP.Demo_1.2.9.0_neutral__p9r4cy8wx3svc`。
   - 收尾：`project.json` 保持默认（platform=win10、version=1.2.9.0、无能力、MinVersion=10.0.10240.0）；本机当前为 GUI ⑤ 安装的 win10 打包版（Developer 签名）。
 - **提醒**：修复前已打开的 GUI 窗口仍加载着旧脚本，需关闭后重新启动 `tools\gui.ps1` 才会使用新路径。
+
+---
+
+## 17. 真 Win8.0 再次无法运行：`'use strict'` 下的块内函数声明（2026-12-25，✅ 已修复并用户复测）
+
+- **现象**：本轮控制台改动后，示例程序在真 Windows 8.0 上再次无法运行；本机 Server 2022 的 6.2 兼容宿主、四平台构建自检与旧版 `check-80compat.ps1` 均未拦住。
+- **根因**：`src\js\devconsole.js` 顶层是 `'use strict'`；本轮为 `selectionLineRange()` 新增的 `function lineIndex(...)` 写在了 `try { ... }` 块内。ES5 严格模式只允许 `function` 声明出现在 Program / FunctionBody 顶层，禁止出现在 `try` / `if` / `for` 等块内。真 Win8.0 的 IE10 解析该文件直接报语法错误，整个 `devconsole.js` 一行都不执行；较新的兼容宿主引擎会放行块内函数声明，所以本机 25/25 运行时测试与旧静态扫描都没暴露。同轮 `main.js` / `devconsole.js` 其余函数声明均合法（已词法复核）。
+- **修复**：
+  - `src\js\devconsole.js`：把 `lineIndex()` 移到 `selectionLineRange()` 函数体顶层（仍是嵌套函数声明，ES5 严格模式合法），逻辑不变；注释记录原因。
+  - `tools\check-80compat.ps1`：新增 `Get-JsBlockFunctionFindings` 词法扫描（跳过注释/字符串/正则，区分函数声明与函数表达式、函数体顶层嵌套函数），拦截 `try/if/for/while` 等非函数体块内的具名 `function` 声明；同时补 `with` 规则。回归用例：`bad_try` / `bad_if` / `bad_for` 各报 1 条、exit 1，合法的函数体顶层嵌套函数/函数表达式/注释字符串 `good` 0 条、exit 0，`src` exit 0。
+  - 文档同步：`README.md` #34、`使用说明书.md`（3.5 检查说明 + 5 故障排查新增行）、`tools\test-guide-template.txt`（关键保障/失败信息）。
+- **验证（2026-12-25）**：
+  - `cscript //E:JScript`（JScript 5.8）解析 `devconsole.js` / `main.js` 通过；全部 `tools\*.ps1` AST 解析与 UTF-8 BOM、全部 `src` js/html/css BOM 均为 True。
+  - `tools\check-80compat.ps1` 通过（exit 0）；`tools\gui.ps1 -SelfTest` 通过。
+  - 四平台（win81 → win8 → win8rp → win10）`build-signed.ps1 -Version 1.2.9.0` 全部 exit 0；包内 4 个源文件与 `src` 的 SHA256 完全一致、全部带 BOM；四包签名 Valid、无 `resources.pri` / `deps\`，清单与 `测试指引.txt` 平台标记正确且含新增“ES5 严格模式块内 function 声明”说明；最后 `project.json` 保持默认 `platform=win10 / 1.2.9.0 / useWinJS=false / MinVersion=10.0.10240.0`，`src\AppxManifest.xml` 末尾标记为 win10。
+  - **用户真机复测已确认修复**（2026-12-25）。本机仍无真 Win8.0 RTM 机器；本机 Server 2022 的 6.2 兼容宿主不能替代真 IE10 解析器，故必须保留构建期静态检查防回归。
+- **提醒**：目标机上 12-25 12:25 之前构建的旧 `dist\win8` 包仍是坏包；请使用本次重建后的 `dist\win8\`（appx 约 36.7 KB）重新安装。

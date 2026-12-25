@@ -1078,6 +1078,24 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
     - **边界**：真实鼠标/剪贴板/UIA 验证在 Server 2022 的 WWAHost（IE/Trident 内核）完成；真
       Win8.0/8.1 与 Chromium 浏览器本轮未重跑（无真机/本机无独立浏览器），所用 DOM API 均为 IE9+
       支持，待真机/浏览器最终确认。
+34. **1.2.9.0：真 Win8.0 再次无法运行——`'use strict'` 下的块内函数声明（2026-12-25，已修复）**
+    - **根因**：`src\js\devconsole.js` 顶层 `'use strict'`；本轮 `selectionLineRange()` 里新增的
+      `function lineIndex(...)` 写在了 `try { ... }` 块内。ES5 严格模式禁止在 `try/if/for` 等块内
+      声明函数，真 Win8.0 的 IE10 解析时直接报语法错误，整个 `devconsole.js` 一行都不执行；
+      Server 2022 的 6.2 兼容宿主引擎较新会放行，所以 25/25 运行时测试和旧 `check-80compat.ps1`
+      都没发现。
+    - **修复**：把 `lineIndex()` 移到 `selectionLineRange()` 函数体顶层（仍是合法的嵌套函数声明），
+      逻辑不变；`tools\check-80compat.ps1` 新增 `Get-JsBlockFunctionFindings` 词法扫描（跳过注释/
+      字符串/正则，区分函数声明与函数表达式、函数体顶层嵌套函数），拦截非函数体块内的具名
+      `function` 声明并补充 `with` 规则；回归用例 `bad_try/bad_if/bad_for` 均 exit 1、合法样例与
+      `src` 均 exit 0；`使用说明书.md` 3.5/5 节、`tools\test-guide-template.txt` 同步更新。
+    - **验证（2026-12-25）**：JScript 5.8 解析 `devconsole.js`/`main.js` 通过；全部 `tools\*.ps1`
+      AST/BOM 与 `src` BOM 检查通过；`check-80compat.ps1`、`gui.ps1 -SelfTest` 通过；四平台
+      `build-signed.ps1 -Version 1.2.9.0` 全部 exit 0，包内 4 个源文件 SHA256 与 `src` 完全一致且
+      带 BOM，四包签名 Valid、无 PRI/`deps\`，清单与 `测试指引.txt` 平台标记正确；`project.json`
+      最终保持默认 win10/1.2.9.0/useWinJS=false/MinVersion=10.0.10240.0。**用户真机复测已确认修复**。
+    - **边界**：本机无真 Win8.0 RTM 机器，Server 2022 兼容宿主不能替代真 IE10 解析器；旧
+      `dist\win8` 包（改动前构建）仍是坏包，需用本次重建后的包重新安装。
 
 ## 11. 边界与不适用场景
 

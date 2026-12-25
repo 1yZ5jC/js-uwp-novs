@@ -2,6 +2,9 @@
 .SYNOPSIS
   8.x（win8 / win8rp / win81，IE10/IE11 内核）兼容性静态检查：
   扫描 src 里的 JS/HTML/CSS，找出 8.x 宿主跑不了的语法与 API，在打包前拦住。
+  除 ES6+ 语法/API 与现代 CSS 外，还对 JS 做词法级检查：ES5 严格模式禁止在
+  try/if/for 等块内声明 function（真 Win8.0 的 IE10 会把整个 JS 文件判语法错误、
+  一行都不执行；新引擎会放行，必须静态拦截）。
   由 build-signed.ps1 对 compatCheck 平台自动调用；也可单独运行。
   说明：本机 Win10/Server 的宿主二进制虽为现代版本，但加载 6.2.1/6.2.1 清单时会进入
   Windows 8 兼容模式（实测 UA：MSIE 10.0; Windows NT 6.2; Trident/6.0; MSAppHost/1.0），
@@ -33,8 +36,135 @@ $rules = @(
   @{ Name = '模块 export';     Pattern = '(?m)^\s*export\s' },
   @{ Name = '空值合并/可选链'; Pattern = '\?\?|\?\.' },
   @{ Name = 'globalThis';      Pattern = '\bglobalThis\b' },
-  @{ Name = 'type=module';     Pattern = '<script[^>]*type="module"' }
+  @{ Name = 'type=module';     Pattern = '<script[^>]*type="module"' },
+  @{ Name = 'with 语句（严格模式禁用）'; Pattern = '\bwith\s*\(' }
 )
+# 严格模式（'use strict'）+ ES5 不允许“块内函数声明”：try/if/for/while 等块里写
+#   function foo() {}
+# 在真 Win8.0 的 IE10（以及 IE11）里会让整个 JS 文件报语法错误、一行都不执行；新引擎
+# （本机 Server 2022 兼容宿主）会放行，所以必须静态拦截。只认语句位置的具名函数声明，
+# 函数体内直接声明的嵌套函数（如 main.js 的 initClock→tick）是合法的，不误报。
+function Get-JsBlockFunctionFindings {
+  param([string]$Text, [string]$Rel)
+  $found = @()
+  $n = $Text.Length
+  $i = 0
+  $ln = 1
+  $prev = ''
+  $tokens = New-Object System.Collections.ArrayList
+  while ($i -lt $n) {
+    $c = $Text[$i]
+    if ($c -eq "`n") { $ln++; $i++; continue }
+    if ($c -eq "`r" -or $c -eq "`t" -or $c -eq ' ') { $i++; continue }
+    if ($c -eq '/' -and ($i + 1) -lt $n -and $Text[$i + 1] -eq '/') {
+      while ($i -lt $n -and $Text[$i] -ne "`n") { $i++ }
+      continue
+    }
+    if ($c -eq '/' -and ($i + 1) -lt $n -and $Text[$i + 1] -eq '*') {
+      $i += 2
+      while (($i + 1) -lt $n -and -not ($Text[$i] -eq '*' -and $Text[$i + 1] -eq '/')) {
+        if ($Text[$i] -eq "`n") { $ln++ }
+        $i++
+      }
+      $i += 2
+      continue
+    }
+    if ($c -eq '"' -or $c -eq "'") {
+      $q = $c; $i++
+      while ($i -lt $n) {
+        $ch = $Text[$i]
+        if ($ch -eq '\') { $i += 2; continue }
+        if ($ch -eq "`n") { $ln++ }
+        if ($ch -eq $q) { $i++; break }
+        $i++
+      }
+      [void]$tokens.Add(@{ K = 'val'; V = 'str'; Line = $ln })
+      $prev = 'str'
+      continue
+    }
+    if ($c -eq '/' -and ($prev -eq '' -or $prev -match '^[=\(\[,:;!&|?]$' -or (@('return', 'typeof', 'case', 'in', 'of', 'new', 'delete', 'void', 'throw', 'else', 'do') -contains $prev))) {
+      $i++; $inClass = $false
+      while ($i -lt $n) {
+        $ch = $Text[$i]
+        if ($ch -eq '\') { $i += 2; continue }
+        if ($ch -eq '[') { $inClass = $true }
+        elseif ($ch -eq ']') { $inClass = $false }
+        elseif ($ch -eq '/' -and -not $inClass) { $i++; break }
+        elseif ($ch -eq "`n") { $ln++ }
+        $i++
+      }
+      while ($i -lt $n -and $Text[$i] -match '[A-Za-z]') { $i++ }
+      [void]$tokens.Add(@{ K = 'val'; V = 'regex'; Line = $ln })
+      $prev = 'regex'
+      continue
+    }
+    if ($c -match '[A-Za-z_$]') {
+      $st = $i
+      while ($i -lt $n -and $Text[$i] -match '[A-Za-z0-9_$]') { $i++ }
+      $w = $Text.Substring($st, $i - $st)
+      [void]$tokens.Add(@{ K = 'w'; V = $w; Line = $ln })
+      $prev = $w
+      continue
+    }
+    if ($c -match '[0-9]') {
+      while ($i -lt $n -and $Text[$i] -match '[0-9A-Fa-fxX\.]') { $i++ }
+      [void]$tokens.Add(@{ K = 'val'; V = '0'; Line = $ln })
+      $prev = '0'
+      continue
+    }
+    [void]$tokens.Add(@{ K = 'p'; V = [string]$c; Line = $ln })
+    $prev = [string]$c
+    $i++
+  }
+  $stack = New-Object System.Collections.ArrayList
+  $paren = 0
+  $m = $tokens.Count
+  for ($k = 0; $k -lt $m; $k++) {
+    $t = $tokens[$k]
+    if ($t.K -eq 'w' -and $t.V -ceq 'function') {
+      $nx = if (($k + 1) -lt $m) { $tokens[$k + 1] } else { $null }
+      $pv = if ($k -gt 0) { $tokens[$k - 1] } else { $null }
+      $pvV = if ($pv) { [string]$pv.V } else { '' }
+      $exprCtx = $false
+      if ($pv -ne $null) {
+        if ($pv.K -eq 'p' -and (@('=', '(', ',', ':', '[', '!', '&', '|', '?', '+', '-', '*', '%', '<', '>') -contains $pvV)) { $exprCtx = $true }
+        if ($pv.K -eq 'w' -and (@('return', 'typeof', 'new', 'delete', 'void', 'throw', 'in', 'of', 'case') -contains $pvV)) { $exprCtx = $true }
+      }
+      if ($nx -ne $null -and $nx.K -eq 'w' -and -not $exprCtx) {
+        $inFuncBody = ($stack.Count -gt 0 -and $stack[$stack.Count - 1].IsFunc)
+        if ($stack.Count -gt 0 -and -not $inFuncBody) {
+          $found += [pscustomobject]@{ File = $Rel; Line = $t.Line; Rule = '块内函数声明（ES5 严格模式/真 IE10 语法错误）'; Text = ('function ' + $nx.V + '(...) 位于非函数体块内，请移到函数体顶层') }
+        }
+      }
+      # 跳过函数名与参数表，找到函数体的 '{'（其余普通 '{' 按块入栈）
+      $j = $k + 1
+      $sawParen = $false
+      while ($j -lt $m) {
+        $tj = $tokens[$j]
+        if ($tj.K -eq 'p' -and $tj.V -eq '(') { $sawParen = $true; $j++; break }
+        $j++
+      }
+      if ($sawParen) {
+        $depth = 1
+        while ($j -lt $m -and $depth -gt 0) {
+          $tj = $tokens[$j]
+          if ($tj.K -eq 'p' -and $tj.V -eq '(') { $depth++ }
+          elseif ($tj.K -eq 'p' -and $tj.V -eq ')') { $depth-- }
+          $j++
+        }
+        while ($j -lt $m -and -not ($tokens[$j].K -eq 'p' -and $tokens[$j].V -eq '{')) { $j++ }
+        if ($j -lt $m) { [void]$stack.Add(@{ IsFunc = $true; Line = $tokens[$j].Line }) }
+        $k = $j
+      }
+      continue
+    }
+    if ($t.K -eq 'p') {
+      if ($t.V -eq '{') { [void]$stack.Add(@{ IsFunc = $false; Line = $t.Line }) }
+      elseif ($t.V -eq '}') { if ($stack.Count -gt 0) { $stack.RemoveAt($stack.Count - 1) } }
+    }
+  }
+  return $found
+}
 # CSS 侧：IE10 不支持的现代布局/选择器（本页只用 inline-block + calc + 绝对定位）
 $cssRules = @(
   @{ Name = 'CSS Grid';             Pattern = 'display\s*:\s*(inline-)?grid\b' },
@@ -65,6 +195,10 @@ foreach ($file in $files) {
         }
       }
     }
+  }
+  if ($file.Extension -ieq '.js') {
+    $rawText = [System.IO.File]::ReadAllText($file.FullName, [System.Text.Encoding]::UTF8)
+    $findings += @(Get-JsBlockFunctionFindings -Text $rawText -Rel $rel)
   }
 }
 
