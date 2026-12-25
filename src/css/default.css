@@ -121,7 +121,7 @@ footer { text-align: center; margin-top: 8px; }
 }
 .dc-head {
   position: absolute; left: 0; right: 0; top: 0; height: 34px; line-height: 34px;
-  padding: 0 104px 0 10px;
+  padding: 0 208px 0 10px;   /* 右侧留出 4 个按钮（复制/全选/清空/隐藏）的位置 */
   border-bottom: 1px solid #2c3344;
   white-space: nowrap; overflow: hidden;
 }
@@ -129,8 +129,12 @@ footer { text-align: center; margin-top: 8px; }
   display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   color: #9fb0d0;
 }
-.dc-btn { position: absolute; top: 5px; right: 8px; padding: 2px 8px; font-size: 12px; margin: 0; }
-.dc-head .dc-btn + .dc-btn { right: 58px; }
+.dc-btn { position: absolute; top: 5px; padding: 2px 8px; font-size: 12px; margin: 0; }
+/* 四个按钮从右到左固定落位，不再用相邻兄弟选择器推位置 */
+.dc-btn-hide   { right: 8px; }
+.dc-btn-clear  { right: 56px; }
+.dc-btn-selall { right: 104px; }
+.dc-btn-copy   { right: 152px; }
 /* 日志滚动区容器（原类名 dc-log：与行类型 dc-log 重名，导致 console.log 行被下面的
    绝对定位规则劫持而盖在相邻行上，文字重叠；行类型现在改为 dc-k-*，容器改名 dc-logarea） */
 .dc-logarea {
@@ -171,6 +175,30 @@ footer { text-align: center; margin-top: 8px; }
   background: transparent; border: none; outline: none;
   color: #e8eaf2; font-family: Consolas, monospace; font-size: 12px;
 }
+/* 选中与复制：Win8 JS 宿主默认禁用文本选择，必须显式放开（IE10 只认 -ms-user-select）；
+   按钮自身不参与选区，免得“全选”把按钮文字也选进去。 */
+#dc-panel, #dc-panel * {
+  -ms-user-select: text; -webkit-user-select: text; user-select: text;
+}
+.dc-head .dc-btn { -ms-user-select: none; -webkit-user-select: none; user-select: none; }
+.dc-logarea { cursor: text; }
+/* 悬停高亮当前行：拖选/找行时更容易看清复制的是哪几行 */
+.dc-line:hover { background: rgba(91, 140, 255, 0.10); }
+
+/* 输入框右键菜单（自绘）：WWAHost 对 <input> 不弹原生菜单（实测），由 devconsole.js 打开/关闭 */
+.dc-menu {
+  position: fixed; z-index: 10001; min-width: 112px;
+  background: #232a3a; border: 1px solid #3a4258; border-radius: 6px;
+  padding: 3px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+.dc-menu-item {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  background: transparent; border: 0; border-radius: 4px; color: #e8eaf2;
+  font-family: inherit; font-size: 12px; line-height: 18px;
+  padding: 5px 12px; margin: 1px 0;
+}
+.dc-menu-item:hover, .dc-menu-item:focus { background: #34405c; color: #ffffff; outline: none; }
+.dc-menu-item:active { background: #3d4b6c; }
 
 /* ===== 中屏：两栏（运行环境通栏）===== */
 @media screen and (max-width: 959px) {

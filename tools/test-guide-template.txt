@@ -81,6 +81,18 @@ __BUILD_NOTES__
     - 点控制台面板右上角“隐藏”：面板消失，顶栏“控制台”按钮变回普通样式（不再高亮）；
       再点顶栏“控制台”：面板重新出现，原日志全部保留，按钮恢复蓝边高亮；可反复隐藏/打开。
     - 点“重启 (F5)”：页面重新加载，待办内容保留，控制台恢复显示（就绪提示重新出现，按钮高亮）。
+[ ] 日志选择/复制（控制台面板右上角「全选 / 复制」）：
+    - 点「全选」选中日志区全部文字，再点「复制」→ 日志提示“已复制选中文本：N 字符”；
+      粘贴到记事本应为逐行快照（HH:MM:SS [类型] 内容，CRLF 换行，行数=日志行数），不会挤成一行。
+    - 在日志区用鼠标拖选若干行（或双击选一行）后点「复制」：只复制选中行范围的快照；
+      点按钮不会清掉选区（不会退化成复制全部）。
+    - 在日志区点一下留下折叠光标（未选中文字）或没有选区时点「复制」：复制全部日志行。
+    - 日志区清空后点「复制」：提示“没有可复制的内容（日志区为空）”，应用不报错。
+[ ] 输入行粘贴与右键菜单：
+    - 复制一段文本（如 1+1 或中文句子）→ 点输入框 → Ctrl+V：文本进入输入框，回车求值正常。
+    - 在输入框内点右键：弹出「粘贴 / 全选 / 清空」菜单（不出现系统右键菜单）；点「粘贴」把剪贴板
+      文本插入光标处；点「全选」选中输入框全部文字；点「清空」清空输入框；点菜单外任意处或按 Esc 关闭。
+    - 剪贴板没有文本时点右键「粘贴」：日志提示“剪贴板中没有文本。”；读取被拒时如实提示失败并建议 Ctrl+V。
 [ ] 控制台右上角“隐藏/清空”可用：清空只清屏幕日志，boot-log 仍持续记录；隐藏只在本次运行内生效
     （重启后仍显示控制台；隐藏状态下可用顶栏“控制台”按钮重新打开）。
 [ ] boot-log 黑匣子仍写入：
@@ -115,6 +127,10 @@ __BUILD_NOTES__
   官方包，再安装应用。Windows 10/11 UWP 没有 WinJS 运行库：win10 不能使用 -UseWinJS
   （构建/清单生成会明确报错），UWP 应用若需 WinJS 只能随应用本地打包 WinJS JS 库。
 - devconsole.js：日志滚动区容器 .dc-logarea；每条日志行 .dc-line dc-k-<kind>；时间戳浮动、正文块级、
-  word-wrap:break-word；window.dc = { show, hide, toggle, isVisible, clear, log }；
+  word-wrap:break-word；日志行带 data-dc-text 纯文本快照，供「全选/复制」按行复制（CRLF 换行，
+  WWAHost 的选区文本无行分隔符）；复制优先 WinRT 剪贴板（setContent + flush）→ execCommand('copy')
+  → clipboard API（异步如实反馈）。输入行右键菜单 .dc-menu（粘贴/全选/清空），粘贴优先 WinRT
+  getTextAsync → window.clipboardData → navigator.clipboard.readText → execCommand('paste')。
+  window.dc = { show, hide, toggle, isVisible, clear, log, selectAll, copyAll, copySelection }；
   setVisible() 同步 #btn-console 的 aria-pressed 与 CSS 高亮；console.* 劫持/事件注册各步 try/catch；
   main.js 各功能区独立 try/catch；window.onerror 记录后 return true 防止宿主退出。

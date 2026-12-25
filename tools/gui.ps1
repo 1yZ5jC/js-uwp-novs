@@ -21,6 +21,14 @@ $root = $PSScriptRoot
 . (Join-Path $root 'capabilities.ps1')
 $projectFile = Join-Path $root 'project.json'
 
+function Get-NovsDistDir {
+  # 交付目录：项目根（$root 即 tools 目录的上一级）\dist\<平台>。
+  # 注意 gui.ps1 的 $root 是 tools 目录，不能直接用它拼 dist（否则会指向不存在的 tools\dist\<平台>）。
+  param([Parameter(Mandatory = $true)][string]$Platform)
+  $projectRoot = Split-Path $root -Parent
+  return (Join-Path (Join-Path $projectRoot 'dist') $Platform)
+}
+
 function Read-Project {
   if (Test-Path $projectFile) {
     Get-Content $projectFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -888,7 +896,7 @@ $BtnPack.Add_Click({
   })
 $BtnSign.Add_Click({
     $p = Sync-FromUi
-    $outDir = Join-Path $root ("dist\" + $p.platform)
+    $outDir = Get-NovsDistDir -Platform $p.platform
     $argsH = @{ Trust = $true; Install = $true; Out = $outDir }
     $tsArgs = Get-TimestampArgs
     foreach ($k in @($tsArgs.Keys)) { $argsH[$k] = $tsArgs[$k] }
@@ -1005,6 +1013,15 @@ if ($SelfTest) {
   $iconW = New-NovsIconSourceWindow
   if (-not $iconW.RbGenerate -or -not $iconW.RbCustom -or -not $iconW.TxtIconPath -or -not $iconW.BtnIconOk) { throw '生成图标来源选择窗口缺少控件' }
   Write-Host ('生成图标来源选择窗口自检：本程序生成 / 自有图片 两个选项与路径/浏览/确定控件齐全；默认选项=本程序生成')
+  # ⑤ 签名并安装的输出目录必须是项目根 dist\<平台>（不能是 tools\dist\<平台>，否则 sign.ps1 会报路径不存在）
+  $projRootForSign = Split-Path $root -Parent
+  foreach ($pf in @('win10', 'win81', 'win8', 'win8rp')) {
+    $signOut = Get-NovsDistDir -Platform $pf
+    $expectOut = Join-Path (Join-Path $projRootForSign 'dist') $pf
+    if ($signOut -ne $expectOut) { throw ('签名并安装输出目录错误：{0}（应为 {1}）' -f $signOut, $expectOut) }
+  }
+  $signOutNow = Get-NovsDistDir -Platform ([string]$proj.platform)
+  Write-Host ('签名并安装输出目录自检：' + $signOutNow + '（存在=' + (Test-Path -LiteralPath $signOutNow) + '；四平台均指向项目根 dist\<平台>）')
   $capsDisabled = @($capsBuilt.Checks | Where-Object { $_.IsEnabled -eq $false })
   Write-Host ('能力置灰自检：当前 MinVersion=' + (Get-NovsCurrentWin10MinVersion) + ' 下置灰（不可用）' + $capsDisabled.Count + ' 项；例如 ' + ((@($capsDisabled | Select-Object -First 3 | ForEach-Object { [string]$_.Tag })) -join ', '))
   $availTb = $capsBuilt.Window.FindName('TxtAvail')

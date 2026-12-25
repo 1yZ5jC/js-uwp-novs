@@ -66,10 +66,17 @@ if ($FetchSigntool) {
 
 # ---- 1) 定位要签名的包 ----
 if (-not $Package) {
-  $Package = Get-ChildItem (Resolve-Path $Out) -Filter *.appx -ErrorAction SilentlyContinue |
+  if (-not (Test-Path -LiteralPath $Out -PathType Container)) {
+    throw ('未找到 .appx 输出目录：{0}（先运行 build-signed.ps1 -Platform <平台>，或在 GUI 点“④ 打包 .appx”）' -f $Out)
+  }
+  $outFull = (Resolve-Path -LiteralPath $Out).Path
+  $Package = Get-ChildItem -LiteralPath $outFull -Filter *.appx -ErrorAction SilentlyContinue |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+  if (-not $Package) {
+    throw ('目录中没有可签名的 .appx：{0}（先运行 build-signed.ps1 -Platform <平台>，或在 GUI 点“④ 打包 .appx”）' -f $outFull)
+  }
 }
-if (-not $Package -or -not (Test-Path $Package)) { throw '未找到要签名的 .appx（先运行 pack.ps1）' }
+if (-not (Test-Path -LiteralPath $Package)) { throw ('未找到要签名的 .appx：{0}' -f $Package) }
 
 # ---- 1b) 证书主题：默认自动匹配包清单 <Identity Publisher>（侧载要求主题与发布者一致）----
 $subjectSpecified = $PSBoundParameters.ContainsKey('Subject')

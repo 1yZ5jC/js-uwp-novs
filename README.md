@@ -263,7 +263,13 @@ powershell -File tools\sign.ps1 -Out dist\win10 -Trust -Install     # 单独签�
 
 1. **应用内控制台**（`src\js\devconsole.js`）：劫持 `console.*`、捕获 `window.onerror`
    （带文件/行号/列号）与未处理的 Promise 拒绝；底部输入行可对任意表达式求值（相当于即时窗口）。
-   每次启动都恢复显示（“隐藏”只在本次运行内有效；脚本里可调 `dc.hide()` / `dc.show()`），
+   日志区可拖选，右上角 **复制 / 全选** 按钮复制日志（选区按行取 `data-dc-text` 快照、CRLF
+   换行；无选区复制全部；优先 WinRT 剪贴板 → `execCommand('copy')` → `clipboard API`）。
+   输入行支持 `Ctrl+V`，右键点输入行会打开自绘菜单（**粘贴 / 全选 / 清空**；WWAHost 不弹原生
+   右键菜单）；粘贴优先 WinRT 剪贴板，逐级回退 `window.clipboardData` / `navigator.clipboard` /
+   `execCommand('paste')`。脚本 API：`dc.show/hide/toggle/isVisible/clear/log` 与
+   `dc.selectAll/copyAll/copySelection`（细节见 `使用说明书.md` 2.2 节、`KNOWN-ISSUES.md` 第 10 节）。
+   每次启动都恢复显示（“隐藏”只在本次运行内有效），
    所有劫持与初始化都包在 try/catch 里，Promise 写日志带拒绝兜底，避免 8.0 启动期未处理异常。
 2. **事件日志**（`tools\logs.ps1`）：检索 TWinUI（激活）、AppModel-Runtime、Application
    日志里与本包名/WWAHost 相关的记录；部署失败时用
@@ -1045,6 +1051,33 @@ MSAppHost/1.0`，窗口宽度低于 1024 时宿主按 320px snapped 视图显示
       pfx 存在但密码不匹配时明确报错（不换证）。实测：过期库证书 → 跳过并新建（Source=created-new）；
       过期 pfx → 归档 + 重生成（`*.expired` 存在、新证书有效期 3 年）；20 天到期 → 警告 + 复用
       （Source=file 未换证）；密码不匹配 → 明确报错。
+33. **1.2.9.0：控制台日志复制 / 输入行粘贴收尾（2026-12-25）**
+    - **背景**：为 `src` 示例程序加入控制台复制/粘贴后，最终检查发现几处边界：WWAHost 对 `<input>`
+      不弹原生右键菜单（此前“宿主原生提供”的记录有误）、WinRT 剪贴板未 `flush()` 时应用退出可能
+      丢失内容、折叠光标被当成“选中了一行”、`selectNodeContents` 拖到行边界多算一行、空剪贴板
+      粘贴静默无提示。
+    - **实现（`src\js\devconsole.js`）**：
+      - 输入行自绘右键菜单 `#dc-menu`（粘贴 / 全选 / 清空）：`mousedown(button=2)` 与
+        `contextmenu` 双触发；一次性 document `click` 点菜单外关闭，输入框 `keydown` 处理 Esc；
+        `position: fixed` 并自动避开视口右/下边缘。
+      - 粘贴四级回退：WinRT `Clipboard.getContent().getTextAsync()` → `window.clipboardData.getData`
+        → `navigator.clipboard.readText()` → `document.execCommand('paste')`；没文本写
+        `剪贴板中没有文本。`，读取被拒写 `粘贴失败：…请用 Ctrl+V。`。
+      - 复制：WinRT `Clipboard.setContent` 后调用 `Clipboard.flush()`（失败忽略）；日志行定位改用
+        `getRangeAt(0)` 的起止容器（取不到才退回锚点/焦点），`selectNodeContents` 终点 `offset-1`；
+        `sel.isCollapsed` 返回 null 按“无选区”复制全部；空日志不覆盖剪贴板并写提示。
+      - 文档同步更新：`使用说明书.md` 2.2 节、`README.md` 第 7 节、`KNOWN-ISSUES.md` 第 10 节、
+        `tools\test-guide-template.txt`（新增复制/粘贴验收项）；四平台 `dist` 包重建。
+    - **实测（本机 Server 2022，UIAutomation + 真实右键/点击 + WinForms 剪贴板，25/25 通过）**：
+      全选+复制为 7 行 467 字符（CRLF=6、孤立 LF=0）；选中两行只复制 2 行 135 字符；折叠光标复制
+      全部 11 行 1120 字符；空日志复制不改剪贴板；右键菜单三项可用（粘贴 `'PASTE_OK'` → `[ret] PASTE_OK`、
+      全选后键入 `2+3` → `[ret] 5`、清空后为空）、Esc 与点菜单外均关闭、空剪贴板提示
+      `剪贴板中没有文本。`、`Ctrl+V` 仍可用；真实点击复制后强制结束 WWAHost，系统剪贴板内容保持；
+      `check-80compat.ps1`、`gui.ps1 -SelfTest` 通过；四平台签名包内 4 个源文件 SHA256 与 `src`
+      完全一致；win10 包经 `install.ps1` 安装成功（Status=Ok）。
+    - **边界**：真实鼠标/剪贴板/UIA 验证在 Server 2022 的 WWAHost（IE/Trident 内核）完成；真
+      Win8.0/8.1 与 Chromium 浏览器本轮未重跑（无真机/本机无独立浏览器），所用 DOM API 均为 IE9+
+      支持，待真机/浏览器最终确认。
 
 ## 11. 边界与不适用场景
 

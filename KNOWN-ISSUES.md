@@ -316,6 +316,86 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
 - **边界**：无真 8.0/8RP 机器，6.2 真机的 DeviceCapability 接受度仍以官方 schema 页与本机
   6.2 兼容栈结果为依据、待真机最终确认；`deploy-remote.ps1 -Capabilities` 透传未实测。
 
+## 10. devconsole 日志选中/复制与输入行粘贴（2026-12-25）
+
+- **功能**：日志区可拖选；面板右上角新增 **复制/全选** 按钮（`dc-btn-copy` / `dc-btn-selall`）；
+  `window.dc` 新增 `selectAll()` / `copyAll()` / `copySelection()`。复制三级回退：UWP 本机上下文
+  走 WinRT 剪贴板（`DataPackage.setText` + `Clipboard.setContent`，无手势限制）→ 浏览器/旧宿主
+  `document.execCommand('copy')`（隐藏 textarea，必须用户手势内调用）→ `navigator.clipboard.writeText`
+  （异步，成功/失败都如实写日志）。CSS 放开选区：`#dc-panel *` 显式
+  `-ms-user-select: text`（IE10 只认带前缀的属性）、按钮自身 `user-select: none`。
+- **坑 1（WWAHost 选区文本无分隔符，实测 2026-12-25）**：在 WWAHost 里
+  `getSelection().toString()` 把每行 div 的文本**直接串连，行与行之间没有 CR/LF**
+  （实测剪贴板 CR=0 LF=0，多行挤成一行）；Chromium 则会插入 `\n`。首版“复制选中”直接复制
+  `selectionText()`，在 UWP 宿主里产出不可读的单行文本。修复：选区落在日志区内时改用
+  `selectionLineRange()`（锚点/焦点向上找所属行，IE10 无 `containsNode`/`intersectsNode`，故不用它们；
+  `selectNodeContents(logArea)` 的锚点是 logArea 本身，用 offset 换算行号）→ `collectLinesText()`
+  按行取 `data-dc-text` 快照（`HH:MM:SS [类型] 内容`，CRLF 连接）；选区在页面其它位置时仍原样复制
+  所见选区文本。
+- **坑 2（换行统一）**：Chromium 的选区文本用 `\n` 分行，与“复制全部”（`data-dc-text` 逐行
+  `\r\n` 连接）不一致；`copyWithFeedback()` 入口统一把换行规范成 `\r\n`（Windows 剪贴板惯例，
+  记事本/邮件里粘贴不会挤成一行）。
+- **坑 3（点复制瞬间选区被清）**：按钮 `mousedown` 的默认行为会先清空当前文本选区，导致
+  “明明选中了，点复制却复制了全部”；`btnCopy` 在 `mousedown` 阶段 `preventDefault()` 拦住。
+- **实测（2026-12-25，本机 Server 2022，UI 自动化 + 系统剪贴板读取，17/17 通过）**：
+  - 复制链路：全选+复制 → 剪贴板含启动信息与全部日志行、CRLF 多行（行数=日志行数）；
+    脚本选中单行+复制 → 剪贴板恰为该行 `data-dc-text` 快照；无选区点复制 → 复制全部（含
+    `[cmd]`/`[ret]` 行）；空日志区 → 反馈“没有可复制的内容（日志区为空）”且 API 返回 false。
+  - `dc.selectAll()` 在 WWAHost 里产生真实选区（`getSelection().toString().length>0`，经黑匣子
+    `[ret]` 记录核实）；`dc.copyAll()` / 无选区 `dc.copySelection()` 返回 true 且剪贴板为全部行。
+  - 输入框粘贴：真实点击输入框后 `Ctrl+V` 粘贴剪贴板令牌 → 求值经输入行进入日志/黑匣子。
+    输入框右键菜单最初按“宿主原生弹出”记录；**后续实测 WWAHost 对 `<input>` 并不弹原生菜单**
+    （本 Server 2022 宿主 UIA 枚举无菜单窗口/菜单项），故改为 devconsole 自绘菜单（粘贴 / 全选 /
+    清空），详见本节末尾“补充”。`Ctrl+V` 原样可用。
+  - 浏览器（Chromium）回归：三个复制分支（日志区选区/页面选区/无选区）均无 JS 异常，剪贴板被
+    拒绝时如实写“复制失败…可全选后按 Ctrl+C”（自动化浏览器拒绝写剪贴板，属预期诚实失败）。
+  - 静态检查：`check-80compat.ps1` 通过（纯 ES5，IE10 兼容），全部源码保持 UTF-8 BOM。
+  - **测试基建坑（复测注意）**：`location.reload()` 会命中宿主缓存拿旧 JS，验证代码改动必须
+    重启应用进程；控制台输入行求值 `var` 语句块不产生 `[ret]`（只有表达式求值返回值才写）；
+    往日志区追加行（[cmd]/[ret] 写入）会把 WWAHost 刚设置的脚本选区重新锚定到别处——测试
+    “选中后复制”时必须保证选区设置与点击复制之间零 DOM 写入（真实用户拖选后点击不受影响）。
+
+### 补充：输入行自绘右键菜单与最终清理（2026-12-25）
+
+- **输入行右键菜单（WWAHost 无原生菜单，改自绘）**：在输入行上右键弹出 `.dc-menu`，含
+  **粘贴 / 全选 / 清空** 三项（均为 `<button type="button">`，可键盘操作、UIA 可见）；点菜单外任意处
+  或按 Esc 关闭。触发用 `mousedown(button=2)` 与 `contextmenu` 双保险；关闭器用一次性 document
+  `click`（右键不产生 click，因此“右键打开”与“点外关闭”不冲突，也不依赖 WWAHost 上与标准浏览器
+  不同的 `mousedown`/`stopPropagation` 顺序）。菜单定位 fixed，自动避开视口右/下边缘。
+- **粘贴回退链**：① WinRT `Clipboard.getContent().getTextAsync()`（UWP 本机上下文首选，异步回填）→
+  ② `window.clipboardData.getData('Text')`（IE/旧宿主同步）→ ③ `navigator.clipboard.readText()`
+  （现代浏览器，需授权）→ ④ `document.execCommand('paste')`（多数环境被禁）。剪贴板没有文本时
+  如实写 `剪贴板中没有文本。`；读取被拒时写 `粘贴失败：…请用 Ctrl+V。`，绝不乐观报成功。
+- **复制链路的几处收尾**：
+  - WinRT `Clipboard.setContent(dp)` 后调用 `Clipboard.flush()`（失败忽略），让剪贴板内容在应用
+    退出后仍保留；实测真实点击复制后强制结束 WWAHost，系统剪贴板内容仍完整。
+  - `selectionLineRange()` 改用 Range（IE9+ 的 `getRangeAt(0).startContainer/endContainer`，起止点
+    永远按文档顺序排好；取不到 Range 才退回锚点/焦点）定位日志行；`logArea` 本身作为容器时的
+    offset 按“起点=下一行索引、终点=offset-1”换算，拖到行边界不再多算一行；`sel.isCollapsed`
+    （只点一下留下的折叠光标）返回 null，按“无选区”复制全部日志，不再误当成选中了该行。
+  - 清空日志后点“复制”：不受旧选区影响，不覆盖剪贴板，日志提示“没有可复制的内容（日志区为空）。”
+- **实测（2026-12-25，本机 Server 2022，UIAutomation + 真实鼠标右键/点击 + WinForms 剪贴板读取，
+  25/25 通过；另单独验证真实复制后强制结束 WWAHost，剪贴板内容保持）**：
+  - 全选 + 真实点击“复制”：剪贴板为 7 行 467 字符快照，CRLF=6、孤立 LF=0，每行 `HH:MM:SS [类型]`，
+    提示 `已复制选中文本：467 字符`；
+  - 脚本设选区覆盖 warn/error 两行后真实点击“复制”：剪贴板恰为这 2 行（135 字符，不含启动行）；
+  - 折叠光标点“复制”：复制全部 11 行（1120 字符），反馈 `已复制全部日志：1120 字符`；
+  - 清空日志后点“复制”：剪贴板保持哨兵不变，反馈 `没有可复制的内容（日志区为空）。`；
+  - 真实右键输入行：弹出菜单且含 粘贴/全选/清空；点“粘贴”把 `'PASTE_OK'` 插入输入框，回车求值
+    `[ret] PASTE_OK`，菜单自动关闭；先填 `OLD`，菜单“全选”后键入 `2+3`（输入框值读到 `2+3`）
+    回车 → `[ret] 5`（证明全选替换了整段输入）；菜单“清空”后输入框为空；右键后按 Esc 与点菜单外
+    均关闭菜单（右键会让输入框获得焦点，Esc 由输入框 keydown 处理）；
+  - 空剪贴板点菜单“粘贴” → 日志 `剪贴板中没有文本。`；真实点击输入框后 `Ctrl+V` 仍可用
+    （`'CV_OK'` → `[ret] CV_OK`）。
+  - 静态/构建回归：`check-80compat.ps1` 通过；`gui.ps1 -SelfTest` 通过；四平台 `build-signed.ps1`
+    （1.2.9.0）全部 exit 0、appx 签名 Valid；解包核对四平台包内 `default.html`、`css/default.css`、
+    `js/devconsole.js`、`js/main.js` 与 `src` 的 SHA256 完全一致且带 UTF-8 BOM，清单与 `测试指引.txt`
+    平台标记一致；win10 包用 `dist\win10\install.ps1` 安装成功（Status=Ok、SignatureKind=Developer）。
+  - **边界**：本轮真实鼠标/剪贴板/UIA 验证在 Server 2022 的 WWAHost（MSAppHost/3.0，Trident）上
+    完成；真 Win8.0/8.1 与 Chromium 浏览器本轮未重跑（无真机/本机无独立浏览器），右键菜单与粘贴
+    回退链使用同一套 IE10+ DOM API（`Range.startContainer/endContainer`、`Selection.isCollapsed`
+    均为 IE9+ 支持），待真机/浏览器最终确认。
+
 ## 9. Windows 10 最低版本（MinVersion）约束与提醒（2026-12-24）
 
 - **背景**：Windows 10 权限（能力）受清单 `TargetDeviceFamily MinVersion` 限制，而原工具链
@@ -620,3 +700,33 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
   `build-signed` 同能力 → 构建 + 本机安装成功（caps=4、Min=10240/Max=19045）；`runFullTrust` 仍提醒要求 14393；随后重建并安装默认 win10 包（caps=0）。
 - **边界**：无真 1507 机器可测；依据为 API 文档 “introduced in 10.0.10240.0” + 2015 XSD + 用户信息。若某名称在 1507 的真实
   可用性有出入，只需调该条目 MinOs。商店审核说明：rescap 上架需人工特批，侧载不受限（与用户说明一致）。
+
+---
+
+## 16. GUI“⑤ 签名并安装”对存在的产物报路径不存在—— ✅ 已修复（2026-12-25）
+
+- **现象**：GUI 里刚用“④ 打包 .appx”生成 `dist\<平台>\...appx`（文件确实存在），点“⑤ 签名并安装”日志报
+  `Resolve-Path : 找不到路径“…\tools\dist\win10”，因为该路径不存在。`；而命令行 `sign.ps1 -Out dist\win10 -Trust -Install` 正常。
+- **根因**：`tools\gui.ps1` 顶部的 `$root = $PSScriptRoot` 是 **tools 目录**（用来找 tools 下的脚本与 `project.json`），
+  但 `BtnSign` 处理器用 `Join-Path $root ("dist\" + $p.platform)` 拼“交付目录”，得到不存在的 `tools\dist\<平台>`；
+  实际交付目录是项目根下的 `dist\<平台>`（`build-signed.ps1` 里的 `$root = Split-Path $PSScriptRoot -Parent` 才是项目根，
+  两处同名变量语义不同）。`sign.ps1` 用 `Resolve-Path $Out` 找该目录下最新 `.appx`，目录不存在即抛 `ItemNotFound`。
+- **修复**：
+  - `tools\gui.ps1`：新增 `Get-NovsDistDir -Platform`（`(Split-Path $root -Parent)\dist\<平台>`，即项目根 `dist\<平台>`）；
+    `⑤ 签名并安装` 的 `-Out` 改用它。`-SelfTest` 新增四平台输出目录断言并打印
+    `签名并安装输出目录自检：…\dist\<平台>（存在=…；四平台均指向项目根 dist\<平台>）`，防止回归。
+  - `tools\sign.ps1`：`-Out` 目录不存在 / 目录下没有 `.appx` 时给出明确中文提示
+    （`未找到 .appx 输出目录：…（先运行 build-signed.ps1 -Platform <平台>，或在 GUI 点“④ 打包 .appx”）`），
+    不再裸抛 `Resolve-Path` 的英文系统错误；显式 `-Package` 不存在也有清晰提示。定位改用 `-LiteralPath`。
+- **验证（2026-12-25，本机 Server 2022）**：
+  - 修复前复现：`sign.ps1 -Out <仓库>\tools\dist\win10` → `Resolve-Path : 找不到路径…tools\dist\win10`（与 GUI 日志一致）。
+  - GUI `-SelfTest` 通过，新增输出行：`签名并安装输出目录自检：C:\…\js-uwp-novs\dist\win10（存在=True；四平台均指向项目根 dist\<平台>）`。
+  - `sign.ps1 -Out .\tools\dist\win10`（不存在）→ 新提示 `未找到 .appx 输出目录：…（先运行 build-signed.ps1 -Platform <平台>，或在 GUI 点“④ 打包 .appx”）`；
+    `sign.ps1 -Out <仓库>\dist\win10` → 正常 `Successfully signed: …\dist\win10\NoVS.JSUWP.Demo_1.2.9.0_neutral.appx`。
+  - UIAutomation 驱动真实 GUI 窗口：点“卸载” → 点“⑤ 签名并安装”，日志完整走通：
+    `签名主题自动匹配包清单发布者：CN=NoVS JS UWP Demo` → `Successfully signed: …\dist\win10\NoVS.JSUWP.Demo_1.2.9.0_neutral.appx` →
+    `已把证书装入 LocalMachine\TrustedPeople` → `已安装（Add-AppxPackage -Path）：…\dist\win10\NoVS.JSUWP.Demo_1.2.9.0_neutral.appx` → `（完成）`；
+    之后 `Get-AppxPackage -Name NoVS.JSUWP.Demo`：版本 `1.2.9.0`、`SignatureKind=Developer`、`Status=Ok`、
+    `InstallLocation=C:\Program Files\WindowsApps\NoVS.JSUWP.Demo_1.2.9.0_neutral__p9r4cy8wx3svc`。
+  - 收尾：`project.json` 保持默认（platform=win10、version=1.2.9.0、无能力、MinVersion=10.0.10240.0）；本机当前为 GUI ⑤ 安装的 win10 打包版（Developer 签名）。
+- **提醒**：修复前已打开的 GUI 窗口仍加载着旧脚本，需关闭后重新启动 `tools\gui.ps1` 才会使用新路径。
