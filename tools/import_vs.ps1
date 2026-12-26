@@ -284,16 +284,63 @@ if ($capsNode) {
   }
 }
 
-# ---- WinJS 框架依赖 → useWinJS ----
-$useWinJS = $false
-$winjsNote = '未声明'
+# ---- WinJS 使用检测：清单依赖 + 页面框架引用 + 本地拷贝，三维交叉 ----
+$manifestDeclaresWinJS = $false
+$winjsDepName = ''
 $deps = $rootEl.SelectSingleNode('//*[local-name()="Dependencies"]')
 if ($deps) {
   foreach ($d in $deps.ChildNodes) {
     if ($d.NodeType -ne 'Element') { continue }
     if ([string]$d.LocalName -ne 'PackageDependency') { continue }
     $depName = [string]$d.Name
-    if ($depName -like 'Microsoft.WinJS*') { $useWinJS = $true; $winjsNote = $depName }
+    if ($depName -like 'Microsoft.WinJS*') { $manifestDeclaresWinJS = $true; $winjsDepName = $depName }
+  }
+}
+$htmlFiles = @(Get-ChildItem -LiteralPath $vsRoot -Recurse -File -Include *.html, *.htm -ErrorAction SilentlyContinue)
+$winjsFrameworkRefs = @($htmlFiles | Select-String -Pattern '//Microsoft\.WinJS\.' -List -ErrorAction SilentlyContinue)
+$winjsLocalRefs = @($htmlFiles | Select-String -Pattern '[/\\]WinJS[/\\]' -List -ErrorAction SilentlyContinue)
+$winjsDirs = @(Get-ChildItem -LiteralPath $vsRoot -Recurse -Directory -Filter 'WinJS*' -ErrorAction SilentlyContinue)
+$useWinJS = $false
+$winjsVerdict = ''
+if ($platform -eq 'win10') {
+  # 业务事实：Windows 10/11 UWP 没有 WinJS 运行库——框架包依赖与框架引用都不可用；
+  # 页面用本地 /WinJS/ 拷贝则可行（文件已随 -CopySources 复制），useWinJS 保持 false
+  if ($manifestDeclaresWinJS) {
+    Write-Warning ('UWP 清单声明了 ' + $winjsDepName + ' 框架包依赖：Windows 10/11 UWP 没有 WinJS 运行库，构建会失败；请删除该依赖。')
+  }
+  if ($winjsFrameworkRefs.Count -gt 0) {
+    Write-Warning ('页面使用 WinJS 框架引用（//Microsoft.WinJS.*，' + $winjsFrameworkRefs.Count + ' 个文件）：UWP 不可用，请把 WinJS JS 库随应用本地打包并改为相对路径引用。')
+  }
+  if ($winjsLocalRefs.Count -gt 0 -or $winjsDirs.Count -gt 0) {
+    Write-Host ('检测到本地 WinJS 拷贝（页面引用 ' + $winjsLocalRefs.Count + ' 处 / 本地目录 ' + $winjsDirs.Count + ' 个）：UWP 可用，已随 -CopySources 复制。')
+  }
+  $winjsVerdict = 'UWP：仅支持应用本地打包（检测到框架依赖/引用 ' + $(if ($manifestDeclaresWinJS -or $winjsFrameworkRefs.Count -gt 0) { '是→需整改' } else { '否' }) + '；本地拷贝 ' + $(if ($winjsLocalRefs.Count -gt 0 -or $winjsDirs.Count -gt 0) { '是→可用' } else { '否' }) + '）'
+} else {
+  # 页面实际引用是唯一事实：框架引用 → 需要依赖包；本地 /WinJS/ 拷贝 → WinJS 随应用分发，无需依赖包
+  # （即便清单声明过依赖，也视为冗余——重新生成的清单不会再包含它）
+  $usesFrameworkRef = ($winjsFrameworkRefs.Count -gt 0)
+  $usesLocal = (($winjsLocalRefs.Count -gt 0) -or ($winjsDirs.Count -gt 0))
+  $officialPkg = ''
+  if ($Platforms[$platform].PSObject.Properties['WinJSPackage']) {
+    $wpkg = $Platforms[$platform].WinJSPackage
+    $officialPkg = $wpkg.Name + '（' + $wpkg.Version + '）'
+  }
+  if ($officialPkg) { Write-Host ('  官方框架包（' + $platform + '）：' + $officialPkg + ' —— useWinJS=true 时构建校验并携带到 dist\<平台>\deps\') }
+  if ($usesFrameworkRef) {
+    $useWinJS = $true
+    if ($manifestDeclaresWinJS) {
+      $winjsVerdict = '清单声明 + 页面框架引用一致 → useWinJS=true（构建校验并携带官方包 ' + $winjsDepName + '）'
+    } else {
+      $winjsVerdict = '页面使用 WinJS 框架引用（' + $winjsFrameworkRefs.Count + ' 个文件）但清单未声明 → 已自动 useWinJS=true，生成清单将补 PackageDependency'
+    }
+  } elseif ($usesLocal) {
+    $useWinJS = $false
+    $winjsVerdict = '页面使用本地 /WinJS/ 拷贝（WinJS 随应用一起打包分发）→ useWinJS=false，无需框架依赖' + $(if ($manifestDeclaresWinJS) { '；清单原声明 ' + $winjsDepName + ' 为冗余，重新生成的清单不会包含它' } else { '' })
+  } elseif ($manifestDeclaresWinJS) {
+    $useWinJS = $true
+    $winjsVerdict = '清单声明 ' + $winjsDepName + ' 但页面未见引用 → 保持 useWinJS=true（可能运行时动态加载；确认未使用可手动改回 false）'
+  } else {
+    $winjsVerdict = '未检测到 WinJS 使用 → useWinJS=false'
   }
 }
 
@@ -338,7 +385,8 @@ Write-Host ('目标平台：' + $platform + '（' + $Platforms[$platform].Label 
 Write-Host ('Identity：Name=' + $name + '  Publisher=' + $publisher + '  Version=' + $version)
 Write-Host ('显示名：' + $displayName + '（PublisherDisplayName=' + $publisherDisplayName + '）')
 Write-Host ('StartPage：' + $(if ($startPage) { $startPage } else { '（未声明）' }))
-Write-Host ('WinJS 依赖：' + $winjsNote + ' → useWinJS=' + $useWinJS)
+Write-Host ('WinJS 检测：' + $winjsVerdict)
+Write-Host ('  明细：清单声明框架依赖=' + $manifestDeclaresWinJS + $(if ($winjsDepName) { '（' + $winjsDepName + '）' } else { '' }) + '；页面框架引用=' + $winjsFrameworkRefs.Count + ' 处；页面本地 /WinJS/ 引用=' + $winjsLocalRefs.Count + ' 处；本地 WinJS 目录=' + $winjsDirs.Count + ' 个 → useWinJS=' + $useWinJS)
 if ($platform -eq 'win10') {
   if ($minPlaceholder) {
     Write-Host ('TargetDeviceFamily MinVersion：10.0.0.0（VS 模板占位，未指定实际最低版本）→ 使用工具链默认 10.0.10240.0；如需更高版本请用 -MinVersion 覆盖，MaxVersionTested 同样取工具链默认')
