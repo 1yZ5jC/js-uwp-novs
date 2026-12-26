@@ -355,6 +355,7 @@ if ($platform -eq 'win10' -and $known.Count) {
 
 # ---- 页面约定检查（构建会强制；提前报告） ----
 $srcPage = Join-Path $vsRoot $(if ($startPage) { $startPage } else { 'default.html' })
+$pageNeeds = @()
 if (Test-Path -LiteralPath $srcPage) {
   $pageText = Get-Content -LiteralPath $srcPage -Raw -Encoding UTF8
   $pageNeeds = @()
@@ -393,6 +394,11 @@ if (-not $capsObj) {
   $pj | Add-Member -NotePropertyName capabilities -NotePropertyValue $capsObj -Force
 }
 $capsObj | Add-Member -NotePropertyName $platform -NotePropertyValue $known -Force
+# 页面约定：页面符合工具链骨架 → 'toolchain'（构建做全套检查）；否则 'custom'（构建只查平台硬约束）
+$pageConvention = 'toolchain'
+if ($pageNeeds.Count -gt 0) { $pageConvention = 'custom' }
+$pj | Add-Member -NotePropertyName pageConvention -NotePropertyValue $pageConvention -Force
+Write-Host ('页面约定：' + $pageConvention + $(if ($pageConvention -eq 'custom') { '（构建只检查平台硬约束：无内联脚本、脚本全部外链）' } else { '（构建做全套骨架检查）' }))
 if ($platform -eq 'win10' -and $win10MinVersion) {
   $pj | Add-Member -NotePropertyName win10MinVersion -NotePropertyValue ([string]$win10MinVersion) -Force
 }

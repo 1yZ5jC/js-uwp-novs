@@ -402,10 +402,19 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
   无 makepri），部署按逻辑名直接找文件 → `0x80070002 找不到初始屏幕图像`。现导入脚本
   （模式 A 与模式 B 的 -CopySources）自动检测：清单引用的逻辑名文件缺失但存在
   `<名>.scale-*` 变体时，按优先级（200 → 100 → 125 → 150 → 400）把最优变体复制为逻辑名；
-  模式 B 另把 VS 同名文件（任意目录）补到 `src\images\`。名称完全不同（VS `Logo.png` vs
-  工具链 `Square150x150Logo.png`）无法按名映射的，仍按报告提示点 ② 生成图标。实测：
-  仅含 scale 变体的工程导入后模式 A 生成 `Assets\SplashScreen.png` 等 4 个逻辑名、
-  模式 B 补齐 `images\SplashScreen.png`/`StoreLogo.png`，页面适配 + ② 后构建 exit 0。
+  模式 B 另按“挑选+重命名”优先补 `src\images\`（同名 → 同基名变体 → 跨名同角色别名，如
+  VS 8.x 的 `Logo.png` 就是 150×150 磁贴 → 直接改名 `Square150x150Logo.png` 不裁剪）。
+  名称完全不同且无候选的，最后才用 VS 工程图片自动裁剪/缩放生成
+  （`make-icons -SourceImage <最优图> -KeepExisting`）；无源图退回程序生成。实测：
+  仅含 scale 变体的工程与仅有 `Logo.png` 的工程导入后均可 `build-signed` exit 0。
+- **pageConvention：导入页面不强制工具链骨架（2026-12-26）**：build-signed 原本强制
+  default.html 符合工具链骨架（css/default.css + devconsole/main + bootbar + runtime-table），
+  导入的第三方页面永远过不了。现导入脚本检测页面并写 `project.json` 的
+  `"pageConvention": "toolchain" | "custom"`：custom 时构建只做平台硬约束
+  （无内联脚本——Win10 本地上下文 CSP、脚本必须外链；包内自检同步放宽），
+  并提示应用内控制台/黑匣子未启用（页面加 `js/devconsole.js` 引用即可启用）；
+  toolchain（含本演示工程，字段缺省视为 toolchain）维持全套骨架检查。实测：自定义骨架
+  页面（无 bootbar/runtime-table/trio、引用自有 css/js）构建签名自检 exit 0。
 
 ### 补充：输入行自绘右键菜单与最终清理（2026-12-25）
 

@@ -255,28 +255,40 @@ if ($useWinjsWanted) {
 # ---- 2) 全平台共用唯一的 src\default.html 自检（不依赖 / 不生成专用页）----
 # 页面要求：CSS 外链 css/default.css；JS 外链 js/devconsole.js + js/main.js，两个 <script src> 放在 </body> 前。
 # Win10 本地上下文 CSP 禁内联脚本，Win8 真机历史反馈外链放 <head> 不运行——所以统一放 </body> 前且全部外链。
+# pageConvention（project.json）：'toolchain'（默认，导入 VS 工程且页面符合骨架）→ 全套约定检查；
+# 'custom'（导入的第三方页面）→ 只做平台硬约束（CSP 禁内联脚本、脚本必须外链），跳过骨架约定。
 $sharedHtml = [System.IO.File]::ReadAllText((Join-Path $srcDir 'default.html'), [System.Text.Encoding]::UTF8)
 $sharedCheck = [regex]::Replace($sharedHtml, '(?s)<!--.*?-->', '')   # 注释可能含示例标签，检查前剔除
-foreach ($needTag in @(
-  '<link rel="stylesheet" href="css/default.css" />',
-  '<script src="js/devconsole.js"></script>',
-  '<script src="js/main.js"></script>',
-  'id="bootbar"',
-  'id="runtime-table"'
-)) {
-  if (-not $sharedCheck.Contains($needTag)) { throw ("共用页 default.html 缺少 {0}" -f $needTag) }
+$pageConvention = 'toolchain'
+if ($pj.PSObject.Properties['pageConvention'] -and [string]$pj.pageConvention -eq 'custom') { $pageConvention = 'custom' }
+if ($pageConvention -eq 'custom') {
+  foreach ($sm in [regex]::Matches($sharedCheck, '<script\b[^>]*>')) {
+    if ($sm.Value -notmatch '\bsrc\s*=') { throw ("default.html 含内联脚本（Win10 本地上下文 CSP 禁止，应全部外链）：{0}" -f $sm.Value) }
+  }
+  Write-Host '  页面检查通过（自定义骨架，导入工程）：无内联脚本、脚本全部外链。'
+  Write-Host '  （提示：应用内控制台/黑匣子未启用——需要时在页面加 <script src="js/devconsole.js"></script> 并把该文件放进 src\js\）'
+} else {
+  foreach ($needTag in @(
+    '<link rel="stylesheet" href="css/default.css" />',
+    '<script src="js/devconsole.js"></script>',
+    '<script src="js/main.js"></script>',
+    'id="bootbar"',
+    'id="runtime-table"'
+  )) {
+    if (-not $sharedCheck.Contains($needTag)) { throw ("共用页 default.html 缺少 {0}" -f $needTag) }
+  }
+  foreach ($sm in [regex]::Matches($sharedCheck, '<script\b[^>]*>')) {
+    if ($sm.Value -notmatch '\bsrc\s*=') { throw ("default.html 含内联脚本（应全部外链）：{0}" -f $sm.Value) }
+  }
+  $mainClose = $sharedCheck.IndexOf('</main>')
+  $tagDev = $sharedCheck.IndexOf('<script src="js/devconsole.js"></script>')
+  $tagMain = $sharedCheck.IndexOf('<script src="js/main.js"></script>')
+  $bodyClose = $sharedCheck.IndexOf('</body>')
+  if ($mainClose -lt 0 -or $tagDev -le $mainClose -or $tagMain -le $tagDev -or $bodyClose -le $tagMain) {
+    throw 'default.html 脚本顺序/位置不符：devconsole.js、main.js 必须依次放在 </main> 之后、</body> 之前'
+  }
+  Write-Host '  共用页检查通过：src\default.html（外链 css + js，脚本位于 </body> 前，无内联脚本）'
 }
-foreach ($sm in [regex]::Matches($sharedCheck, '<script\b[^>]*>')) {
-  if ($sm.Value -notmatch '\bsrc\s*=') { throw ("default.html 含内联脚本（应全部外链）：{0}" -f $sm.Value) }
-}
-$mainClose = $sharedCheck.IndexOf('</main>')
-$tagDev = $sharedCheck.IndexOf('<script src="js/devconsole.js"></script>')
-$tagMain = $sharedCheck.IndexOf('<script src="js/main.js"></script>')
-$bodyClose = $sharedCheck.IndexOf('</body>')
-if ($mainClose -lt 0 -or $tagDev -le $mainClose -or $tagMain -le $tagDev -or $bodyClose -le $tagMain) {
-  throw 'default.html 脚本顺序/位置不符：devconsole.js、main.js 必须依次放在 </main> 之后、</body> 之前'
-}
-Write-Host '  共用页检查通过：src\default.html（外链 css + js，脚本位于 </body> 前，无内联脚本）'
 
 # ---- 3) 生成清单（new-manifest.ps1 自带末尾平台标记）----
 $manifestPath = Join-Path $srcDir 'AppxManifest.xml'
@@ -481,27 +493,38 @@ try {
   }
   # 能力（权限）：包内清单与期望列表完全一致
   Test-NovsManifestCapabilities -ManifestText $pkgMani -Platform $Platform -ExpectedNames $capsWanted
-  foreach ($need in @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js')) {
+  foreach ($need in @('default.html')) {
+    if (-not $map.ContainsKey($need)) { throw ("包内缺少关键文件：{0}" -f $need) }
+  }
+  $pkgNeedles = @('default.html')
+  if ($pageConvention -ne 'custom') { $pkgNeedles = @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js') }
+  foreach ($need in $pkgNeedles) {
     if (-not $map.ContainsKey($need)) { throw ("包内缺少关键文件：{0}" -f $need) }
   }
   # 确认全平台共用的 default.html 符合外链页约束（Win10 CSP 禁内联脚本；Win8 外链位置要求）
   $sr = New-Object System.IO.StreamReader($map['default.html'].Open(), [System.Text.Encoding]::UTF8)
   $html = $sr.ReadToEnd(); $sr.Dispose()
   $htmlCheck = [regex]::Replace($html, '(?s)<!--.*?-->', '')
-  foreach ($needle in @('css/default.css', 'js/devconsole.js', 'js/main.js', 'runtime-table', 'id="bootbar"')) {
-    if (-not $htmlCheck.Contains($needle)) { throw ("default.html 不符合外链页（缺少 {0}）" -f $needle) }
+  if ($pageConvention -ne 'custom') {
+    foreach ($needle in @('css/default.css', 'js/devconsole.js', 'js/main.js', 'runtime-table', 'id="bootbar"')) {
+      if (-not $htmlCheck.Contains($needle)) { throw ("default.html 不符合外链页（缺少 {0}）" -f $needle) }
+    }
   }
   foreach ($sm in [regex]::Matches($htmlCheck, '<script\b[^>]*>')) {
     if ($sm.Value -notmatch '\bsrc\s*=') { throw ("default.html 含内联脚本（CSP 会拦截）：{0}" -f $sm.Value) }
   }
   $cd = $htmlCheck.IndexOf('</main>')
-  $d1 = $htmlCheck.IndexOf('<script src="js/devconsole.js"></script>')
-  $d2 = $htmlCheck.IndexOf('<script src="js/main.js"></script>')
-  $be = $htmlCheck.IndexOf('</body>')
-  if ($cd -lt 0 -or $d1 -le $cd -or $d2 -le $d1 -or $be -le $d2) {
-    throw 'default.html 脚本位置不符：应在 </main> 之后、</body> 之前依次加载 devconsole.js、main.js'
+  if ($pageConvention -ne 'custom') {
+    $d1 = $htmlCheck.IndexOf('<script src="js/devconsole.js"></script>')
+    $d2 = $htmlCheck.IndexOf('<script src="js/main.js"></script>')
+    $be = $htmlCheck.IndexOf('</body>')
+    if ($cd -lt 0 -or $d1 -le $cd -or $d2 -le $d1 -or $be -le $d2) {
+      throw 'default.html 脚本位置不符：应在 </main> 之后、</body> 之前依次加载 devconsole.js、main.js'
+    }
   }
-  foreach ($textEntry in @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js')) {
+  $bomEntries = @('default.html')
+  if ($pageConvention -ne 'custom') { $bomEntries = @('default.html', 'css/default.css', 'js/devconsole.js', 'js/main.js') }
+  foreach ($textEntry in $bomEntries) {
     $st = $map[$textEntry].Open()
     try {
       $head = New-Object byte[] 3
