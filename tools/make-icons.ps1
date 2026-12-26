@@ -10,11 +10,14 @@
     3) -SourceDir <目录>：目录内同名文件优先使用（Square44x44Logo.png、Square150x150Logo.png、
        Square30x30Logo.png、Logo.png、SmallLogo.png、StoreLogo.png、SplashScreen.png）；
        缺的文件用 -SourceImage 或程序生成兜底。
-  对应 GUI“② 生成图标”会弹出来源选择窗口（本程序生成 / 用我自己的图片）。
+  4) -KeepExisting：images 输出目录里已有的同名图标直接保留（不重新生成/不裁剪覆盖），
+     只补缺失的尺寸文件——导入 VS 工程（含 SplashScreen.png 等 VS 图标）后推荐使用。
+  对应 GUI“② 生成图标”会弹出来源选择窗口（本程序生成 / 用我自己的图片 / 保留现有只补缺失）。
 .EXAMPLE
   powershell -File tools\make-icons.ps1
   powershell -File tools\make-icons.ps1 -SourceImage D:\logo.png
   powershell -File tools\make-icons.ps1 -SourceDir D:\my-icons
+  powershell -File tools\make-icons.ps1 -KeepExisting
 #>
 param(
   [string]$Out = (Join-Path $PSScriptRoot '..\src\images'),
@@ -23,7 +26,10 @@ param(
   # 用你自己的图片目录：目录内同名文件（Square44x44Logo.png 等）优先；缺的用 -SourceImage / 程序生成兜底。
   [string]$SourceDir = '',
   # 自有图片生成启动屏时的背景色（SplashScreen 620x300 的空白处）
-  [string]$Background = '#1f2430'
+  [string]$Background = '#1f2430',
+  # 保留 images 下已有的同名图标（不重新生成/不裁剪覆盖）——导入 VS 工程后推荐：
+  # 已有 SplashScreen.png / Logo.png 等直接使用，只补缺失的尺寸文件
+  [switch]$KeepExisting
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +38,16 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $Script:UsedCustom = 0
 $Script:UsedGenerated = 0
+$Script:KeptExisting = 0
+function Test-KeepExisting([string]$File) {
+  if (-not $KeepExisting) { return $false }
+  if (Test-Path -LiteralPath (Join-Path $Out $File)) {
+    Write-Host ("  = {0}  [已存在，保留不裁剪]" -f $File)
+    $Script:KeptExisting++
+    return $true
+  }
+  return $false
+}
 
 function Get-BgColor([string]$Hex) {
   try { return [System.Drawing.ColorTranslator]::FromHtml($Hex) } catch { return [System.Drawing.Color]::FromArgb(255, 31, 36, 48) }
@@ -195,6 +211,7 @@ $squareTargets = @(
 
 try {
   foreach ($t in $squareTargets) {
+    if (Test-KeepExisting -File $t.File) { continue }
     $customPath = ''
     if ($srcDirPath) {
       $cand = Join-Path $srcDirPath $t.File
@@ -209,12 +226,12 @@ try {
     New-RoundIcon -File $t.File -Size $t.Size
   }
   # SplashScreen
+  if (Test-KeepExisting -File 'SplashScreen.png') { $splashDone = $true } else { $splashDone = $false }
   $splashCustom = ''
-  if ($srcDirPath) {
+  if (-not $splashDone -and $srcDirPath) {
     $cand = Join-Path $srcDirPath 'SplashScreen.png'
     if (Test-Path -LiteralPath $cand) { $splashCustom = $cand }
   }
-  $splashDone = $false
   if ($splashCustom) {
     $si = $null
     try { $si = [System.Drawing.Image]::FromFile($splashCustom) } catch { Write-Warning ("无法读取自有启动屏 {0}，改用其它来源：{1}" -f $splashCustom, $_.Exception.Message) }
@@ -229,4 +246,4 @@ finally {
   if ($srcImg) { $srcImg.Dispose() }
 }
 
-Write-Host ("完成：自有图片 {0} 个 / 程序生成 {1} 个 → {2}" -f $Script:UsedCustom, $Script:UsedGenerated, $Out)
+Write-Host ("完成：自有图片 {0} 个 / 程序生成 {1} 个 / 保留已有 {2} 个 → {3}" -f $Script:UsedCustom, $Script:UsedGenerated, $Script:KeptExisting, $Out)

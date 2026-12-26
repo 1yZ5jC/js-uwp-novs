@@ -332,6 +332,7 @@ $proj = Read-Project
       <Button x:Name="BtnCompat"    Content="8.x 兼容检查" Width="110" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnCaps"      Content="权限管理"     Width="100" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnVersions"  Content="Win10/11 版本对照" Width="130" Height="30" Margin="0,0,8,4"/>
+      <Button x:Name="BtnImport"    Content="导入 VS 工程" Width="110" Height="30" Margin="0,0,8,4"/>
     </WrapPanel>
 
     <TextBox x:Name="TxtLog" Grid.Row="5" Margin="0,10,0,0" Background="#0D1017" Foreground="#D7DEEA"
@@ -369,13 +370,15 @@ $BtnStatus      = $win.FindName('BtnStatus')
 $BtnCompat      = $win.FindName('BtnCompat')
 $BtnCaps        = $win.FindName('BtnCaps')
 $BtnVersions    = $win.FindName('BtnVersions')
+$BtnImport      = $win.FindName('BtnImport')
 $ChkInsiderDowngrade = $win.FindName('ChkInsiderDowngrade')
 $TxtInsiderHint = $win.FindName('TxtInsiderHint')
-$Btns           = @($BtnManifest, $BtnIcons, $BtnRegister, $BtnPack, $BtnSign, $BtnUninstall, $BtnStatus, $BtnCompat, $BtnCaps, $BtnVersions)
+$Btns           = @($BtnManifest, $BtnIcons, $BtnRegister, $BtnPack, $BtnSign, $BtnUninstall, $BtnStatus, $BtnCompat, $BtnCaps, $BtnVersions, $BtnImport)
 
 $sync = [hashtable]::Synchronized(@{})
 $sync.Log  = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
 $sync.Jobs = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+$sync.NeedProjectReload = $false
 
 function Sync-FromUi {
   $selPlatform = [string]$CmbPlatform.SelectedValue
@@ -420,6 +423,10 @@ function Sync-FromUi {
     # 同样保留 Insider Preview 开发选项（8.x 不适用，仅保存）
     $p | Add-Member -NotePropertyName win10InsiderDowngrade -NotePropertyValue ([bool]$prevProj.win10InsiderDowngrade) -Force
   }
+  if ($prevProj -and $prevProj.PSObject.Properties['importConfirmOff']) {
+    # 保留“导入确认下次不再提示”标记（GUI 设置项，不随界面参数重写丢失）
+    $p | Add-Member -NotePropertyName importConfirmOff -NotePropertyValue ([bool]$prevProj.importConfirmOff) -Force
+  }
   Save-Project $p
   try { Update-Win10MinHint } catch { }
   return $p
@@ -432,6 +439,64 @@ function Update-WinJSOptionState {
   if ($p -and $Platforms.Contains($p)) { $supported = [bool]$Platforms[$p].SupportsWinJS }
   $ChkWinJS.IsEnabled = $supported
   if (-not $supported) { $ChkWinJS.IsChecked = $false }
+}
+
+function Update-FieldsFromProject {
+  # 导入 VS 工程完成后，把 project.json 的最新值回填到界面输入框
+  $p = $null
+  if (Test-Path $projectFile) { try { $p = Get-Content $projectFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $p = $null } }
+  if (-not $p) { return }
+  $TxtName.Text = [string]$p.name
+  $TxtPublisher.Text = [string]$p.publisher
+  $TxtVersion.Text = [string]$p.version
+  $TxtDisplayName.Text = [string]$p.displayName
+  $CmbPlatform.SelectedValue = [string]$p.platform
+  if ($p.PSObject.Properties['win10MinVersion'] -and $p.win10MinVersion) {
+    $TxtWin10MinVersion.Text = [string]$p.win10MinVersion
+  }
+  try { Update-Win10MinOptionState } catch { }
+  try { Update-AssetHint } catch { }
+}
+
+function Get-ImportConfirmOff {
+  # 读取“导入确认下次不再提示”标记（project.json 的 importConfirmOff，缺省 false=每次都提示）
+  try {
+    $p = Get-Content $projectFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($p -and $p.PSObject.Properties['importConfirmOff']) { return [bool]$p.importConfirmOff }
+  } catch { }
+  return $false
+}
+
+function Set-ImportConfirmOff([bool]$Off) {
+  if (-not (Test-Path $projectFile)) { return }
+  $p = Get-Content $projectFile -Raw -Encoding UTF8 | ConvertFrom-Json
+  $p | Add-Member -NotePropertyName importConfirmOff -NotePropertyValue ([bool]$Off) -Force
+  $p | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $projectFile -Encoding UTF8
+}
+
+function New-NovsImportConfirmWindow {
+  # 构建“导入确认”小窗（含 下次不再提示 复选框；SelfTest 与导入按钮共用）
+  param([Parameter(Mandatory = $true)][string]$VsProjectDir)
+  [xml]$x = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="导入 VS 工程" Width="620" Height="270"
+        WindowStartupLocation="CenterOwner" Background="#1B202B"
+        FontFamily="Microsoft YaHei UI" FontSize="13" UseLayoutRounding="True" ResizeMode="NoResize">
+  <StackPanel Margin="16">
+    <TextBlock x:Name="TxtMsg" Foreground="#D7DEEA" TextWrapping="Wrap"/>
+    <CheckBox x:Name="ChkNoAsk" Content="下次不再提示（记录到 project.json 的 importConfirmOff；删除该字段即可恢复提示）" Foreground="#8A97B5" Margin="0,14,0,0"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+      <Button x:Name="BtnOk" Content="继续导入" Width="110" Height="30" Margin="0,0,8,0"/>
+      <Button x:Name="BtnCancel" Content="取消" Width="80" Height="30"/>
+    </StackPanel>
+  </StackPanel>
+</Window>
+"@
+  $rd = New-Object System.Xml.XmlNodeReader($x)
+  $w = [System.Windows.Markup.XamlReader]::Load($rd)
+  $w.FindName('TxtMsg').Text = ('导入 VS 工程：' + $VsProjectDir + "`r`n`r`n将解析清单（自动判定平台/身份/能力/最低版本）并写入 project.json，把现有 src\ 备份为 src-backup-<时间戳> 后复制 VS 网页资产，再重新生成 src\AppxManifest.xml。")
+  return [pscustomobject]@{ Window = $w; ChkNoAsk = $w.FindName('ChkNoAsk'); BtnOk = $w.FindName('BtnOk'); BtnCancel = $w.FindName('BtnCancel') }
 }
 
 function Update-Win10MinHint {
@@ -760,7 +825,8 @@ function Show-NovsCapabilitiesWindow {
 
 function New-NovsIconSourceWindow {
   # 构建“生成图标 · 选择图片来源”窗口（不显示；SelfTest 与 Show 共用）：
-  #   RbGenerate = 本程序生成默认图标；RbCustom = 用我自己的图片（选一张图，自动裁方形生成全部尺寸）。
+  #   RbGenerate = 本程序生成默认图标；RbCustom = 用我自己的图片（选一张图，自动裁方形生成全部尺寸）；
+  #   RbKeep = 保留 images 下已有同名图标不裁剪，只补缺失尺寸（make-icons.ps1 -KeepExisting，导入 VS 工程后推荐）。
   [xml]$ix = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -777,6 +843,8 @@ function New-NovsIconSourceWindow {
                  Content="由本程序生成默认图标（JS 圆角图标 + 620×300 启动屏）"/>
     <RadioButton x:Name="RbCustom" Grid.Row="2" Margin="0,8,0,0" Foreground="#D7DEEA"
                  Content="用我自己的图片生成（选一张图片 → 居中裁方形并缩放生成全部尺寸）"/>
+    <RadioButton x:Name="RbKeep" Grid.Row="3" Margin="0,8,0,0" Foreground="#D7DEEA"
+                 Content="保留 images 下已有图标，只补缺失的尺寸（导入 VS 工程后推荐，不裁剪覆盖）"/>
     <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="22,8,0,0">
       <TextBox x:Name="TxtIconPath" Width="400" Height="26" IsEnabled="False" VerticalAlignment="Center"/>
       <Button x:Name="BtnIconBrowse" Content="浏览…" Width="76" Height="26" Margin="8,0,0,0"/>
@@ -792,7 +860,7 @@ function New-NovsIconSourceWindow {
   $w = [System.Windows.Markup.XamlReader]::Load($rd)
   return [pscustomobject]@{
     Window = $w
-    RbGenerate = $w.FindName('RbGenerate'); RbCustom = $w.FindName('RbCustom')
+    RbGenerate = $w.FindName('RbGenerate'); RbCustom = $w.FindName('RbCustom'); RbKeep = $w.FindName('RbKeep')
     TxtIconPath = $w.FindName('TxtIconPath'); BtnIconBrowse = $w.FindName('BtnIconBrowse')
     BtnIconOk = $w.FindName('BtnIconOk'); BtnIconCancel = $w.FindName('BtnIconCancel')
     TxtIconHint = $w.FindName('TxtIconHint')
@@ -807,6 +875,7 @@ function Show-NovsIconSourceWindow {
   $w.Tag = $null
   $b.RbCustom.Add_Checked({ try { $b.TxtIconPath.IsEnabled = $true } catch { } })
   $b.RbGenerate.Add_Checked({ try { $b.TxtIconPath.IsEnabled = $false } catch { } })
+  $b.RbKeep.Add_Checked({ try { $b.TxtIconPath.IsEnabled = $false } catch { } })
   $b.BtnIconBrowse.Add_Click({
       try {
         $dlg = New-Object Microsoft.Win32.OpenFileDialog
@@ -826,6 +895,7 @@ function Show-NovsIconSourceWindow {
           if (-not (Test-Path -LiteralPath $p)) { $b.TxtIconHint.Text = '⚠ 找不到图片：' + $p; return }
           $w.Tag = @{ Mode = 'custom'; Image = (Resolve-Path -LiteralPath $p).Path }
         }
+        elseif ([bool]$b.RbKeep.IsChecked) { $w.Tag = @{ Mode = 'keep' } }
         else { $w.Tag = @{ Mode = 'generate' } }
         $w.DialogResult = $true
       } catch { }
@@ -874,6 +944,9 @@ $BtnIcons.Add_Click({
     if (-not $src) { return }
     if ($src.Mode -eq 'custom') {
       Invoke-Tool ('生成图标（自有图片：' + (Split-Path $src.Image -Leaf) + '）') (Join-Path $root 'make-icons.ps1') @{ SourceImage = $src.Image }
+    }
+    elseif ($src.Mode -eq 'keep') {
+      Invoke-Tool '生成图标（保留 images 下已有图标，只补缺失尺寸）' (Join-Path $root 'make-icons.ps1') @{ KeepExisting = $true }
     }
     else {
       Invoke-Tool '生成图标（本程序生成默认图标）' (Join-Path $root 'make-icons.ps1') @{}
@@ -971,6 +1044,38 @@ $BtnVersions.Add_Click({
     } catch { $null = $sync.Log.Add('版本对照输出失败：' + $_.Exception.Message) }
   })
 
+# 导入 VS 工程（import_vs.ps1 -ToToolchain -CopySources）：文件对话框 → 确认 → 后台执行 → 完成后回填界面参数
+$BtnImport.Add_Click({
+    try {
+      $dlg = New-Object Microsoft.Win32.OpenFileDialog
+      $dlg.Title = '选择 Visual Studio 工程的 package.appxmanifest'
+      $dlg.Filter = 'VS 清单 (package.appxmanifest)|package.appxmanifest|所有文件 (*.*)|*.*'
+      if ($dlg.ShowDialog() -ne $true) { return }
+      $vsProjDir = Split-Path $dlg.FileName -Parent
+      if (-not (Get-ImportConfirmOff)) {
+        $c = New-NovsImportConfirmWindow -VsProjectDir $vsProjDir
+        $c.Window.Owner = $win
+        $script:ImportConfirmed = $false
+        $c.BtnOk.Add_Click({
+            try {
+              $script:ImportConfirmed = $true
+              if ($c.ChkNoAsk.IsChecked -eq $true) { Set-ImportConfirmOff $true }
+            } catch { }
+            try { $c.Window.Close() } catch { }
+          })
+        $c.BtnCancel.Add_Click({ try { $c.Window.Close() } catch { } })
+        $null = $c.Window.ShowDialog()
+        if (-not $script:ImportConfirmed) { return }
+      }
+      $null = Sync-FromUi
+      $sync.NeedProjectReload = $true
+      Invoke-Tool '导入 VS 工程（-ToToolchain -CopySources）' (Join-Path $root 'import_vs.ps1') @{ ProjectDir = $vsProjDir; ToToolchain = $true; CopySources = $true }
+    }
+    catch {
+      $null = $sync.Log.Add('导入 VS 工程失败：' + $_.Exception.Message)
+    }
+  })
+
 # 初始值
 $TxtName.Text = [string]$proj.name
 $TxtPublisher.Text = [string]$proj.publisher
@@ -1003,6 +1108,11 @@ if ($SelfTest) {
   $capsCount8 = $capsWin2.Checks.Count
   if (-not $capsBuilt.BtnRaise -or -not $capsBuilt.TxtMinVersion) { throw '权限管理窗口缺少最低版本提示/提升控件' }
   if (-not $ChkInsiderDowngrade -or -not $TxtInsiderHint -or -not $BtnVersions) { throw '主界面缺少 Insider Preview 开发（解锁新版本功能集）选项 / 版本对照控件' }
+  if (-not $BtnImport) { throw '主界面缺少「导入 VS 工程」按钮' }
+  if ($sync.NeedProjectReload -ne $false) { throw '导入回填标记未初始化' }
+  $icw = New-NovsImportConfirmWindow -VsProjectDir 'D:\Fake\MyApp'
+  if (-not $icw.BtnOk -or -not $icw.BtnCancel -or -not $icw.ChkNoAsk) { throw '导入确认窗口缺少控件' }
+  Write-Host ('导入确认窗口自检：消息=' + ($icw.Window.FindName('TxtMsg').Text.Length) + ' 字符；下次不再提示复选框=' + [bool]$icw.ChkNoAsk.IsChecked)
   $lbl1703 = Get-NovsWin10VersionLabel -Version '10.0.15063.0'
   $lbl166 = Get-NovsWin10VersionLabel -Version '10.0.10166.0'
   Write-Host ('GUI 自检通过：XAML 解析、控件绑定、平台档案加载正常。')
@@ -1011,8 +1121,8 @@ if ($SelfTest) {
   Write-Host ('Insider Preview 开发（解锁新版本功能集）自检：复选框存在；当前勾选=' + [bool]$ChkInsiderDowngrade.IsChecked + '；提示=' + $TxtInsiderHint.Text)
   Write-Host ('Win10 版本提示自检：10.0.15063.0 → ' + $lbl1703 + '；10.0.10166.0 → ' + $lbl166 + '；版本对照按钮=' + [bool]$BtnVersions)
   $iconW = New-NovsIconSourceWindow
-  if (-not $iconW.RbGenerate -or -not $iconW.RbCustom -or -not $iconW.TxtIconPath -or -not $iconW.BtnIconOk) { throw '生成图标来源选择窗口缺少控件' }
-  Write-Host ('生成图标来源选择窗口自检：本程序生成 / 自有图片 两个选项与路径/浏览/确定控件齐全；默认选项=本程序生成')
+  if (-not $iconW.RbGenerate -or -not $iconW.RbCustom -or -not $iconW.RbKeep -or -not $iconW.TxtIconPath -or -not $iconW.BtnIconOk) { throw '生成图标来源选择窗口缺少控件' }
+  Write-Host ('生成图标来源选择窗口自检：本程序生成 / 自有图片 / 保留现有只补缺失 三个选项与路径/浏览/确定控件齐全；默认选项=本程序生成')
   # ⑤ 签名并安装的输出目录必须是项目根 dist\<平台>（不能是 tools\dist\<平台>，否则 sign.ps1 会报路径不存在）
   $projRootForSign = Split-Path $root -Parent
   foreach ($pf in @('win10', 'win81', 'win8', 'win8rp')) {
@@ -1073,6 +1183,10 @@ $timer.Add_Tick({
     }
     $idle = ($sync.Jobs.Count -eq 0)
     foreach ($b in $Btns) { $b.IsEnabled = $idle }
+    if ($sync.NeedProjectReload -and $idle) {
+      $sync.NeedProjectReload = $false
+      try { Update-FieldsFromProject } catch { }
+    }
   })
 $timer.Start()
 

@@ -354,6 +354,58 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
     重启应用进程；控制台输入行求值 `var` 语句块不产生 `[ret]`（只有表达式求值返回值才写）；
     往日志区追加行（[cmd]/[ret] 写入）会把 WWAHost 刚设置的脚本选区重新锚定到别处——测试
     “选中后复制”时必须保证选区设置与点击复制之间零 DOM 写入（真实用户拖选后点击不受影响）。
+  - **黑匣子并发丢行（既有问题，2026-12-25 观测）**：`blackbox()` 每次 write 都独立发起
+    `FileIO.appendTextAsync`，连续多条日志（如求值回车后紧跟 [ret]）时部分行会静默丢失
+    （实测 [cmd]/[info] 行丢失而相邻 [ret] 落盘）。UI 日志区不受影响，仅 boot-log.txt 偶发缺行；
+    依赖 boot-log 做断言的自动化测试应改读 UI 末行或容忍缺行。根治方向：用 Promise 链串行化
+    追加（改动留待后续版本）。
+
+## 11. VS 工程导入（tools\import_vs.ps1，2026-12-26）
+
+- **两种模式**（同名脚本双模式，参数区分）：
+  - 模式 A（默认，既有行为不变）：`-ProjectDir <VS工程目录>` 在工程目录就地生成
+    `AppxManifest.xml`（散装布局，`register.ps1 -Src <工程目录>` 直接调试；回 VS 删除即可）；
+    `-Name/-Publisher/-Version/-DisplayName` 覆盖 Identity 与 `ms-resource:` 占位；按根命名空间
+    给出 WinJS 使用方式提示（UWP 本地库 / 8.x 框架引用）。
+  - 模式 B（`-ToToolchain [-CopySources]`，新增）：解析 VS 清单（三代命名空间自适应）→
+    判定平台（foundation/windows10=win10；appx/2013=win81；appx/2010 + Prerequisites
+    6.2.0=win8rp、否则 win8）→ 映射 Identity/显示名/能力（对照 `tools\capabilities.ps1` 目录，
+    未知能力列出待人工确认不写入）/WinJS 框架依赖（→ `useWinJS`）/ `TargetDeviceFamily
+    MinVersion`（→ `win10MinVersion`）→ 写回 `project.json` → `-CopySources` 把 `src\` 备份为
+    `src-backup-<时间戳>\` 并复制 VS 网页资产（排除 bin/obj/.vs/Properties；页面引用的
+    `js/devconsole.js` 缺失时自动从备份取回）→ 调 `new-manifest.ps1` 生成带平台标记的
+    `src\AppxManifest.xml`（能力元素/命名空间/最低版本提醒全套工具链约定）。
+- **导入报告**：目标平台、Identity、StartPage、WinJS 依赖、能力映射结果、能力要求最低版本、
+  图标差异（提示 ② 生成图标）、StartPage 与工具链页面骨架差异（css/default.css 外链、
+  js/devconsole.js + js/main.js 于 </body> 前、id="bootbar"、id="runtime-table"、无内联脚本——
+  build-signed 会强制拦截，报告逐项列出）。
+- **实测（2026-12-26，隔离沙箱）**：合成 VS 工程（win10 清单：musicLibrary + webcam +
+  broadFileSystemAccess + 未知能力 someFutureCapability，MinVersion 15063）——
+  模式 A 就地生成含 ms-resource 替换 ✓；模式 B：平台/能力/MinVersion 映射正确、未知能力警告、
+  能力最低版本提醒（17134>15063）、project.json 正确写回、src 备份+7 资产复制、清单含
+  `<rescap:Capability>`/`<uap:Capability>`/`<DeviceCapability>` 与平台标记；按报告把页面调整
+  为工具链骨架并补图标后，`build-signed.ps1 -Platform win10` 构建+签名+包内自检 exit 0，
+  包内清单 Identity=Company.MyVSApp/2.5.0.1、能力与 MinVersion=15063 正确。
+- **实现注意**：`-ProjectDir` 可能经 %TEMP% 8.3 短路径传入，内部一律 `Get-Item` 规整长路径
+  （否则 `Substring` 按 $vsRoot.Length 截取会错位——资产曾复制进错误的子目录、bin 排除失效）；
+  菜单关闭器改造同日完成（见第 10 节）。
+- **VS 模板 MinVersion 占位（2026-12-26 修复）**：VS 生成的 package.appxmanifest 惯用
+  `MinVersion="10.0.0.0" MaxVersionTested="10.0.0.0"` 占位（实际最低版本由 VS 工程的
+  TargetPlatformMinVersion 决定），直接导入会触发“MinVersion 不能低于基线 10.0.10240.0”报错。
+  现导入脚本把 `10.0.0.0` 视为“未指定”：回落工具链默认 `10.0.10240.0`（同时写入 project.json 的
+  `win10MinVersion`），报告明确提示可用 `-MinVersion` 覆盖；MaxVersionTested 占位同样取工具链
+  默认 19045。其余低于 10240 的值仍报错（真正的错误输入不应静默修正）。实测：占位清单导入后
+  project.json 与生成清单均为 10.0.10240.0（exit 0）。
+- **VS 限定名资产（scale 变体）自动适配（2026-12-26 修复）**：VS 工程图片惯用
+  `SplashScreen.scale-400.png`/`Logo.scale-200.png` 等 MRT 限定名 + 清单引用逻辑名
+  （`SplashScreen.png`），依赖 resources.pri/MRT 运行时解析；本工具链不打 PRI（8.x 兼容 +
+  无 makepri），部署按逻辑名直接找文件 → `0x80070002 找不到初始屏幕图像`。现导入脚本
+  （模式 A 与模式 B 的 -CopySources）自动检测：清单引用的逻辑名文件缺失但存在
+  `<名>.scale-*` 变体时，按优先级（200 → 100 → 125 → 150 → 400）把最优变体复制为逻辑名；
+  模式 B 另把 VS 同名文件（任意目录）补到 `src\images\`。名称完全不同（VS `Logo.png` vs
+  工具链 `Square150x150Logo.png`）无法按名映射的，仍按报告提示点 ② 生成图标。实测：
+  仅含 scale 变体的工程导入后模式 A 生成 `Assets\SplashScreen.png` 等 4 个逻辑名、
+  模式 B 补齐 `images\SplashScreen.png`/`StoreLogo.png`，页面适配 + ② 后构建 exit 0。
 
 ### 补充：输入行自绘右键菜单与最终清理（2026-12-25）
 

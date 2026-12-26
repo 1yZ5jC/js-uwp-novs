@@ -105,7 +105,7 @@ js-uwp-novs/
 │  ├─ logs.ps1                 事件日志里的部署/激活/崩溃记录
 │  ├─ pack.ps1                 纯 PowerShell 打包 .appx（手写 ZIP；默认 classic，signtool 可签名）
 │  ├─ sign.ps1                 证书生成/导出/查找 signtool/签名/信任/安装（-FetchSigntool 铺 x64+x86）
-│  ├─ import_vs.ps1            接手 VS 工程（package.appxmanifest → AppxManifest.xml）
+│  ├─ import_vs.ps1            导入 VS 工程（双模式：就地转 AppxManifest.xml 散装调试；-ToToolchain 导入工具链）
 │  ├─ WinJS/                   官方 WinJS 框架包（Microsoft 签名 .appx；仅应用使用 WinJS 时随 dist\<平台>\deps\ 携带）
 │  ├─ signtool/x64/ x86/       签名命令行（来自 nuget Microsoft.Windows.SDK.BuildTools；按宿主架构自选）
 │  └─ cert/                    dev.pfx / dev.cer（默认发布者证书，首次 sign.ps1/build 时生成）；
@@ -293,6 +293,24 @@ powershell -File tools\register.ps1 -Src "D:\path\to\MyApp" -Launch
   清单声明对应 `PackageDependency`，构建用 `tools\build-signed.ps1 -Platform <平台> -UseWinJS`
   校验并携带 `tools\WinJS\` 官方包到 `dist\<平台>\deps\`。
 * 清单解析按**根命名空间自适应**（Win10 的 foundation/windows10 与 8.x 的 appx/2010/manifest 都能解析）。
+
+**模式 B（2026-12-26 起，`-ToToolchain`）：把 VS 工程整体导入工具链**：
+
+```powershell
+powershell -File tools\import_vs.ps1 -ProjectDir "D:\path\to\MyApp" -ToToolchain -CopySources
+```
+
+* 解析 VS 清单（三代命名空间自适应）→ 判定目标平台（win10/win81/win8/win8rp）→ 映射
+  Identity/显示名/能力（对照 `tools\capabilities.ps1` 目录校验，未知能力列出待人工确认）/
+  WinJS 依赖（→ `useWinJS`）/ `TargetDeviceFamily MinVersion`（→ `win10MinVersion`），写回
+  `tools\project.json`；`-CopySources` 把现有 `src\` 备份为 `src-backup-<时间戳>\` 后复制 VS
+  网页资产（排除 bin/obj/.vs/Properties），页面引用的 `js/devconsole.js` 缺失时自动从备份取回。
+* 再调用 `new-manifest.ps1` 生成带平台标记的 `src\AppxManifest.xml`（能力元素/命名空间、
+  最低版本提醒全套工具链约定），之后照常 ③ 注册 / ④ 打包。
+* 注意：`build-signed.ps1` 强制工具链页面骨架（`css/default.css` 外链、`js/devconsole.js` +
+  `js/main.js` 位于 `</body>` 前、`id="bootbar"`、`id="runtime-table"`、无内联脚本），导入报告会
+  逐项检查并提示；VS 图标名不同，构建前请点 ② 生成图标或自行提供 `src\images\`。
+  不带 `-ToToolchain` 的默认行为（就地生成散装布局清单）保持不变。
 
 ## 9. 多平台适配（win10 / win81 / win8 / win8rp）与 WinJS
 
