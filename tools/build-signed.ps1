@@ -40,6 +40,9 @@ param(
   # 可选：本次构建覆盖发布者（Identity Publisher；不写回 project.json）。
   # 构建会按该发布者自动解析/生成匹配主题的签名证书（主题必须与发布者一致）。
   [string]$Publisher,
+  # 可选：覆盖发布者显示名（清单 <PublisherDisplayName>；不传则用 project.json 的 publisherDisplayName，
+  # 再没有用默认 Local Developer）。
+  [string]$PublisherDisplayName,
   # 应用能力（权限）声明：能力名列表（可逗号分隔）；传参时覆盖 project.json 的 capabilities.<平台>。
   # 不传则用 project.json（GUI 权限管理面板按平台写入）。名称必须在 tools\capabilities.ps1 目录内。
   [string[]]$Capabilities,
@@ -294,6 +297,7 @@ if ($pageConvention -eq 'custom') {
 $manifestPath = Join-Path $srcDir 'AppxManifest.xml'
 $nmArgs = @{ Platform = $Platform; Version = $Version; Out = $manifestPath }
 if ($Publisher) { $nmArgs.Publisher = $Publisher }
+if ($PublisherDisplayName) { $nmArgs.PublisherDisplayName = $PublisherDisplayName }
 if ($capsWanted.Count -gt 0) { $nmArgs.Capabilities = $capsWanted }
 if ($Platform -eq 'win10') {
   $nmArgs.MinVersion = $win10MinVersion

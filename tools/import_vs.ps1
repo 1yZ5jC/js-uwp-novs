@@ -45,6 +45,9 @@ param(
   [string]$Version,
   # 覆盖显示名（两种模式均生效；模式 B 默认取 VS 清单 DisplayName）
   [string]$DisplayName,
+  # 覆盖发布者显示名（模式 A：替换清单 PublisherDisplayName/ms-resource；模式 B：写入 project.json，
+  # 默认取 VS 清单的 PublisherDisplayName，都没有则沿用现有值/Local Developer）
+  [string]$PublisherDisplayName,
   # 模式 B：导入工具链（写 project.json + 生成 src\AppxManifest.xml）；不带则就地生成（模式 A）
   [switch]$ToToolchain,
   # 模式 B：备份现有 src\ 并把 VS 工程网页资产复制进 src\（需 -ToToolchain）
@@ -176,6 +179,16 @@ if (-not $ToToolchain) {
     $ns2.AddNamespace('d', $rootNs)
     foreach ($n in $m.SelectNodes('//d:Properties/d:DisplayName', $ns2)) {
       if ($n.InnerText -like 'ms-resource:*') { $n.InnerText = $DisplayName }
+    }
+  }
+  if ($PublisherDisplayName) {
+    foreach ($n in $m.SelectNodes('//*[@PublisherDisplayName]')) {
+      if ($n.GetAttribute('PublisherDisplayName') -like 'ms-resource:*') { $n.SetAttribute('PublisherDisplayName', $PublisherDisplayName) }
+    }
+    $ns3 = New-Object System.Xml.XmlNamespaceManager($m.NameTable)
+    $ns3.AddNamespace('d', $rootNs)
+    foreach ($n in $m.SelectNodes('//d:Properties/d:PublisherDisplayName', $ns3)) {
+      $n.InnerText = $PublisherDisplayName
     }
   }
 
@@ -433,6 +446,15 @@ $pj.name = $name
 $pj.publisher = $publisher
 $pj.version = $version
 $pj.displayName = $displayName
+# 发布者显示名：-PublisherDisplayName 覆盖 > VS 清单值 > project.json 现值 > 默认 Local Developer
+$pdnFinal = $publisherDisplayName
+if ($PublisherDisplayName) { $pdnFinal = $PublisherDisplayName }
+if (-not $pdnFinal) {
+  if ($pj.PSObject.Properties['publisherDisplayName'] -and $pj.publisherDisplayName) { $pdnFinal = [string]$pj.publisherDisplayName }
+}
+if (-not $pdnFinal) { $pdnFinal = 'Local Developer' }
+$pj | Add-Member -NotePropertyName publisherDisplayName -NotePropertyValue $pdnFinal -Force
+Write-Host ('PublisherDisplayName：' + $pdnFinal)
 $pj | Add-Member -NotePropertyName useWinJS -NotePropertyValue $useWinJS -Force
 $capsObj = $null
 if ($pj.PSObject.Properties['capabilities']) { $capsObj = $pj.capabilities }

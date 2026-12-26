@@ -286,7 +286,7 @@ $proj = Read-Project
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="110"/><ColumnDefinition/><ColumnDefinition Width="150"/><ColumnDefinition/>
       </Grid.ColumnDefinitions>
-      <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
       <TextBlock Text="包名 Identity" Foreground="#9FB0D0" VerticalAlignment="Center"/>
       <TextBox x:Name="TxtName" Grid.Column="1" Height="26" Margin="0,2,10,2"/>
       <TextBlock Text="发布者 Publisher" Grid.Column="2" Foreground="#9FB0D0" VerticalAlignment="Center"/>
@@ -295,10 +295,13 @@ $proj = Read-Project
       <TextBox x:Name="TxtVersion" Grid.Row="1" Grid.Column="1" Height="26" Margin="0,2,10,2"/>
       <TextBlock Text="显示名" Grid.Row="1" Grid.Column="2" Foreground="#9FB0D0" VerticalAlignment="Center"/>
       <TextBox x:Name="TxtDisplayName" Grid.Row="1" Grid.Column="3" Height="26" Margin="0,2,0,2"/>
-      <TextBlock Text="Win10 最低版本" Grid.Row="2" Foreground="#9FB0D0" VerticalAlignment="Center"/>
-      <TextBox x:Name="TxtWin10MinVersion" Grid.Row="2" Grid.Column="1" Height="26" Margin="0,2,10,2"
+      <TextBlock Text="发布者显示名" Grid.Row="2" Foreground="#9FB0D0" VerticalAlignment="Center"/>
+      <TextBox x:Name="TxtPubDisplayName" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="3" Height="26" Margin="0,2,0,2"
+               ToolTip="清单 PublisherDisplayName：应用列表里的发布者显示名（开始菜单“所有应用”分组说明处）。默认 Local Developer；仅展示用途，不影响签名证书"/>
+      <TextBlock Text="Win10 最低版本" Grid.Row="3" Foreground="#9FB0D0" VerticalAlignment="Center"/>
+      <TextBox x:Name="TxtWin10MinVersion" Grid.Row="3" Grid.Column="1" Height="26" Margin="0,2,10,2"
                ToolTip="Windows 10 目标包的 TargetDeviceFamily MinVersion（四段数字，默认 10.0.10240.0）。声明较新能力时可提升，如 10.0.15063.0；仅 win10 生效，8.x 平台禁用"/>
-      <TextBlock x:Name="TxtWin10MinHint" Grid.Row="2" Grid.Column="2" Grid.ColumnSpan="2" Foreground="#8A97B5"
+      <TextBlock x:Name="TxtWin10MinHint" Grid.Row="3" Grid.Column="2" Grid.ColumnSpan="2" Foreground="#8A97B5"
                  VerticalAlignment="Center" Margin="0,2,0,2" TextWrapping="Wrap"/>
     </Grid>
 
@@ -357,6 +360,7 @@ $TxtName        = $win.FindName('TxtName')
 $TxtPublisher   = $win.FindName('TxtPublisher')
 $TxtVersion     = $win.FindName('TxtVersion')
 $TxtDisplayName = $win.FindName('TxtDisplayName')
+$TxtPubDisplayName = $win.FindName('TxtPubDisplayName')
 $TxtWin10MinVersion = $win.FindName('TxtWin10MinVersion')
 $TxtWin10MinHint    = $win.FindName('TxtWin10MinHint')
 $TxtLog         = $win.FindName('TxtLog')
@@ -399,7 +403,7 @@ function Sync-FromUi {
     publisher = $TxtPublisher.Text.Trim()
     version = $TxtVersion.Text.Trim()
     displayName = $TxtDisplayName.Text.Trim()
-    publisherDisplayName = 'Local Developer'
+    publisherDisplayName = $(if ($TxtPubDisplayName.Text.Trim()) { $TxtPubDisplayName.Text.Trim() } else { 'Local Developer' })
     bg = '#1f2430'
     useWinJS = $useWinjsValue
   }
@@ -450,6 +454,7 @@ function Update-FieldsFromProject {
   $TxtPublisher.Text = [string]$p.publisher
   $TxtVersion.Text = [string]$p.version
   $TxtDisplayName.Text = [string]$p.displayName
+  $TxtPubDisplayName.Text = $(if ($p.PSObject.Properties['publisherDisplayName'] -and $p.publisherDisplayName) { [string]$p.publisherDisplayName } else { 'Local Developer' })
   $CmbPlatform.SelectedValue = [string]$p.platform
   if ($p.PSObject.Properties['win10MinVersion'] -and $p.win10MinVersion) {
     $TxtWin10MinVersion.Text = [string]$p.win10MinVersion
@@ -1081,6 +1086,7 @@ $TxtName.Text = [string]$proj.name
 $TxtPublisher.Text = [string]$proj.publisher
 $TxtVersion.Text = [string]$proj.version
 $TxtDisplayName.Text = [string]$proj.displayName
+$TxtPubDisplayName.Text = $(if ($proj.PSObject.Properties['publisherDisplayName'] -and $proj.publisherDisplayName) { [string]$proj.publisherDisplayName } else { 'Local Developer' })
 if ($proj.PSObject.Properties['win10MinVersion'] -and $proj.win10MinVersion) {
   $TxtWin10MinVersion.Text = [string]$proj.win10MinVersion
 }
