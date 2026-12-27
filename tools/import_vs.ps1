@@ -437,6 +437,7 @@ if (Test-Path -LiteralPath $srcPage) {
   Write-Warning ('StartPage 文件不存在：' + $srcPage)
 }
 Write-Host ('图标：清单引用的图标缺失时会自动处理——VS 限定名变体按最优复制为逻辑名，仍缺的用 VS 工程图片自动裁剪/缩放生成（-CopySources 模式）；无源图时点 ② 生成图标 或自行提供 src\images\（' + ($Platforms[$platform].AssetFiles -join ', ') + '）')
+Write-Host ('兼容性检查级别：' + $Platforms[$platform].CompatLevel + '（平台默认；构建可用 -CompatLevel 或 project.json 的 compatLevel 覆盖：ie10/ie11/edge/off）')
 
 # ---- 写 project.json + 复制源码 + 生成清单 ----
 $pjFile = Join-Path $root 'project.json'

@@ -6,8 +6,8 @@
     "displayName":  "NoVS JS UWP Demo",
     "publisherDisplayName":  "Local Developer",
     "bg":  "#1f2430",
+    "compatLevel":  "",
     "useWinJS":  false,
-    "win10InsiderDowngrade":  false,
     "capabilities":  {
                          "win10":  [
 
@@ -22,5 +22,6 @@
 
                                     ]
                      },
-    "win10MinVersion":  "10.0.10240.0"
+    "win10MinVersion":  "10.0.10240.0",
+    "win10InsiderDowngrade":  false
 }

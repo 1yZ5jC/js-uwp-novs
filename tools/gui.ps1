@@ -332,7 +332,14 @@ $proj = Read-Project
       <Button x:Name="BtnSign"      Content="⑤ 签名并安装" Width="120" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnUninstall" Content="卸载"        Width="80"  Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnStatus"    Content="刷新状态"     Width="90"  Height="30" Margin="0,0,8,4"/>
-      <Button x:Name="BtnCompat"    Content="8.x 兼容检查" Width="110" Height="30" Margin="0,0,8,4"/>
+      <TextBlock Text="兼容级别" Foreground="#9FB0D0" VerticalAlignment="Center" Margin="0,0,4,4"/>
+      <ComboBox x:Name="CmbCompatLevel" Width="170" Height="30" Margin="0,0,8,4" VerticalAlignment="Center"
+                ToolTip="兼容性静态检查的目标版本（构建与“兼容检查”共用）：跟随清单目标=按包的 MinVersion/平台对应引擎版本（win8=IE10、win81=IE11、win10=EdgeHTML 12-18）过滤规则；全部规则=最严；不检查=跳过。写入 project.json 的 compatLevel">
+        <ComboBoxItem Content="跟随清单目标版本" IsSelected="True"/>
+        <ComboBoxItem Content="全部规则（最严）"/>
+        <ComboBoxItem Content="不检查"/>
+      </ComboBox>
+      <Button x:Name="BtnCompat"    Content="兼容检查" Width="96" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnCaps"      Content="权限管理"     Width="100" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnVersions"  Content="Win10/11 版本对照" Width="130" Height="30" Margin="0,0,8,4"/>
       <Button x:Name="BtnImport"    Content="导入 VS 工程" Width="110" Height="30" Margin="0,0,8,4"/>
@@ -372,6 +379,7 @@ $BtnSign        = $win.FindName('BtnSign')
 $BtnUninstall   = $win.FindName('BtnUninstall')
 $BtnStatus      = $win.FindName('BtnStatus')
 $BtnCompat      = $win.FindName('BtnCompat')
+$CmbCompatLevel = $win.FindName('CmbCompatLevel')
 $BtnCaps        = $win.FindName('BtnCaps')
 $BtnVersions    = $win.FindName('BtnVersions')
 $BtnImport      = $win.FindName('BtnImport')
@@ -397,6 +405,10 @@ function Sync-FromUi {
   if ($selPlatform -eq 'win10') {
     $win10MinResolved = Resolve-NovsWin10MinVersion -MinVersion $TxtWin10MinVersion.Text.Trim() -AllowInsiderDowngrade:$insiderValue
   }
+  # 兼容性检查目标：'' = 跟随清单目标版本；all = 全部规则最严；off = 不检查
+  $ci = $CmbCompatLevel.SelectedIndex
+  $compatLevelValue = ''
+  if ($ci -ge 1) { $compatLevelValue = @('all', 'off')[$ci - 1] }
   $p = [pscustomobject]@{
     platform = $selPlatform
     name = $TxtName.Text.Trim()
@@ -405,6 +417,8 @@ function Sync-FromUi {
     displayName = $TxtDisplayName.Text.Trim()
     publisherDisplayName = $(if ($TxtPubDisplayName.Text.Trim()) { $TxtPubDisplayName.Text.Trim() } else { 'Local Developer' })
     bg = '#1f2430'
+    # 兼容性检查目标（$compatLevelValue 在上方计算）：'' = 跟随清单目标版本；all = 全部规则；off = 不检查
+    compatLevel = $compatLevelValue
     useWinJS = $useWinjsValue
   }
   # 保留权限管理面板写入的 capabilities（按平台字典），避免被界面参数覆盖丢失
@@ -455,6 +469,9 @@ function Update-FieldsFromProject {
   $TxtVersion.Text = [string]$p.version
   $TxtDisplayName.Text = [string]$p.displayName
   $TxtPubDisplayName.Text = $(if ($p.PSObject.Properties['publisherDisplayName'] -and $p.publisherDisplayName) { [string]$p.publisherDisplayName } else { 'Local Developer' })
+$clReload = ''; if ($p.PSObject.Properties['compatLevel']) { $clReload = [string]$p.compatLevel }
+$CmbCompatLevel.SelectedIndex = [array]::IndexOf(@('', 'ie10', 'ie11', 'edge', 'off'), $clReload)
+if ($CmbCompatLevel.SelectedIndex -lt 0) { $CmbCompatLevel.SelectedIndex = 0 }
   $CmbPlatform.SelectedValue = [string]$p.platform
   if ($p.PSObject.Properties['win10MinVersion'] -and $p.win10MinVersion) {
     $TxtWin10MinVersion.Text = [string]$p.win10MinVersion
@@ -1012,7 +1029,22 @@ $BtnStatus.Add_Click({
 
 # 8.x 兼容性静态检查（win8 / win8rp / win81 宿主行为需真机验证，本检查拦住代码层面的不兼容）
 $BtnCompat.Add_Click({
-    Invoke-Tool '8.x 兼容性检查（IE10/IE11 内核静态扫描）' (Join-Path $root 'check-80compat.ps1') @{}
+    $ci = $CmbCompatLevel.SelectedIndex
+    $p0 = [string]$CmbPlatform.SelectedValue
+    $mb = 9200; if ($p0 -eq 'win8rp') { $mb = 8400 } elseif ($p0 -eq 'win81') { $mb = 9600 } elseif ($p0 -eq 'win10') {
+      $mb = 10240
+      $pjNow = $null
+      try { $pjNow = Get-Content $projectFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch { }
+      if ($pjNow -and $pjNow.PSObject.Properties['win10MinVersion'] -and $pjNow.win10MinVersion) {
+        $parts = ([string]$pjNow.win10MinVersion).Split('.')
+        if ($parts.Count -ge 3) { $mb = [int]$parts[2] }
+      }
+    }
+    $a = @{ Src = (Join-Path $root '..\src'); MinBuild = $mb }
+    $mode = if ($ci -eq 2) { '（全部规则，最严）' } else { '（目标最低构建 ' + $mb + '）' }
+    if ($ci -eq 2) { $a.MinBuild = 0 }
+    if ($ci -eq 1) { return }   # “不检查”时手动检查无意义
+    Invoke-Tool ('兼容检查（静态扫描' + $mode + '）') (Join-Path $root 'check-80compat.ps1') $a
   })
 
 # 权限管理（应用能力声明）：模态二级窗口，按平台代次过滤能力目录，写入 project.json
@@ -1087,6 +1119,9 @@ $TxtPublisher.Text = [string]$proj.publisher
 $TxtVersion.Text = [string]$proj.version
 $TxtDisplayName.Text = [string]$proj.displayName
 $TxtPubDisplayName.Text = $(if ($proj.PSObject.Properties['publisherDisplayName'] -and $proj.publisherDisplayName) { [string]$proj.publisherDisplayName } else { 'Local Developer' })
+$clInit = ''; if ($proj.PSObject.Properties['compatLevel']) { $clInit = [string]$proj.compatLevel }
+$CmbCompatLevel.SelectedIndex = [array]::IndexOf(@('', 'ie10', 'ie11', 'edge', 'off'), $clInit)
+if ($CmbCompatLevel.SelectedIndex -lt 0) { $CmbCompatLevel.SelectedIndex = 0 }
 if ($proj.PSObject.Properties['win10MinVersion'] -and $proj.win10MinVersion) {
   $TxtWin10MinVersion.Text = [string]$proj.win10MinVersion
 }
@@ -1115,6 +1150,7 @@ if ($SelfTest) {
   if (-not $capsBuilt.BtnRaise -or -not $capsBuilt.TxtMinVersion) { throw '权限管理窗口缺少最低版本提示/提升控件' }
   if (-not $ChkInsiderDowngrade -or -not $TxtInsiderHint -or -not $BtnVersions) { throw '主界面缺少 Insider Preview 开发（解锁新版本功能集）选项 / 版本对照控件' }
   if (-not $BtnImport) { throw '主界面缺少「导入 VS 工程」按钮' }
+  if (-not $CmbCompatLevel) { throw '主界面缺少兼容级别选择器' }
   if ($sync.NeedProjectReload -ne $false) { throw '导入回填标记未初始化' }
   $icw = New-NovsImportConfirmWindow -VsProjectDir 'D:\Fake\MyApp'
   if (-not $icw.BtnOk -or -not $icw.BtnCancel -or -not $icw.ChkNoAsk) { throw '导入确认窗口缺少控件' }

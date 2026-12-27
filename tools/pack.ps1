@@ -211,16 +211,32 @@ foreach ($f in $ordered) {
 $blockmapBytes = [System.Text.Encoding]::UTF8.GetBytes($sbBM.ToString())
 
 # ---- [Content_Types].xml（OPC2006 命名空间，xml→manifest 类型）----
+# 覆盖 import_vs.ps1 导入白名单的全部扩展名：缺映射会产出空 ContentType 的 Default 节点，
+# OPC 结构无效 → signtool 报「格式无法识别/not recognized」（License.txt 实测踩坑，2026-12-27）
 $extCt = @{
-  'html' = 'text/html'; 'css' = 'text/css'; 'js' = 'application/x-javascript'
-  'json' = 'application/json'; 'png' = 'image/png'; 'pri' = 'application/vnd.ms-appx.pri'
-  'ttf'  = 'application/octet-stream'; 'xml' = 'application/vnd.ms-appx.manifest+xml'
+  'html' = 'text/html'; 'htm' = 'text/html'; 'css' = 'text/css'; 'js' = 'application/x-javascript'
+  'mjs' = 'application/x-javascript'; 'cjs' = 'application/x-javascript'; 'json' = 'application/json'
+  'png' = 'image/png'; 'jpg' = 'image/jpeg'; 'jpeg' = 'image/jpeg'; 'gif' = 'image/gif'
+  'svg' = 'image/svg+xml'; 'webp' = 'image/webp'; 'avif' = 'image/avif'; 'bmp' = 'image/bmp'
+  'ico' = 'image/x-icon'; 'pri' = 'application/vnd.ms-appx.pri'
+  'xml' = 'application/vnd.ms-appx.manifest+xml'; 'txt' = 'text/plain'; 'csv' = 'text/csv'
+  'pdf' = 'application/pdf'; 'ttf' = 'application/octet-stream'; 'otf' = 'application/octet-stream'
+  'eot' = 'application/octet-stream'; 'woff' = 'application/octet-stream'; 'woff2' = 'application/octet-stream'
+  'map' = 'application/octet-stream'; 'wasm' = 'application/wasm'; 'webmanifest' = 'application/manifest+json'
+  'mp3' = 'audio/mpeg'; 'mp4' = 'video/mp4'; 'wav' = 'audio/wav'; 'ogg' = 'audio/ogg'
+  'm4a' = 'audio/mp4'; 'webm' = 'video/webm'; 'mid' = 'audio/midi'
 }
 $defaults = ''
 $seen = @{}
 foreach ($f in $ordered) {
   $ext = [System.IO.Path]::GetExtension($f.Name).TrimStart('.').ToLower()
-  if ($ext -and -not $seen.ContainsKey($ext)) {
+  if (-not $ext) {
+    throw ("[Content_Types].xml 无法为无扩展名的文件生成 ContentType（文件 {0}）：OPC 需要 Default/Override 之一，请给文件加扩展名或从载荷中移除" -f $f.Name)
+  }
+  if (-not $extCt.ContainsKey($ext)) {
+    throw ("[Content_Types].xml 缺少扩展名 '{0}' 的映射（文件 {1}）：请在 \$extCt 里补 ContentType，否则会产出空 ContentType 的无效包（signtool 报 not recognized）" -f $ext, $f.Name)
+  }
+  if (-not $seen.ContainsKey($ext)) {
     $seen[$ext] = $true
     $defaults += ('<Default Extension="{0}" ContentType="{1}" />' -f $ext, $extCt[$ext])
   }

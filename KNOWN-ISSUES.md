@@ -1,4 +1,4 @@
-# 已知问题（修复记录）
+﻿# 已知问题（修复记录）
 
 > 记录时间：2026-12-20（本机 Win8 兼容模式 WWAHost / MSAppHost 1.0 实测）；2026-12-23 更新到 1.2.9.0。
 > 原计划：控制台的两个问题先记下、后续再修。**两个问题均已在 1.2.6.0 修复并复测通过**；
@@ -389,6 +389,13 @@ payload 用 `{ ok: true, n: n + 1 }`。连续点击依次输出：
 - **实现注意**：`-ProjectDir` 可能经 %TEMP% 8.3 短路径传入，内部一律 `Get-Item` 规整长路径
   （否则 `Substring` 按 $vsRoot.Length 截取会错位——资产曾复制进错误的子目录、bin 排除失效）；
   菜单关闭器改造同日完成（见第 10 节）。
+- **兼容性检查按包目标最低构建号分级 + 单行文件扫描修复（2026-12-27）**：check-80compat.ps1 重构为 Since 模型——
+  规则标注 Since（特性可用的最低 Windows 构建：ES6/Promise/Symbol=10240、Map/Set/WeakMap=9600（IE11 原生）、fetch=14393、async/await=15063、
+  模块/可选链/globalThis=永不），按包目标 MinBuild < Since 过滤。目标构建自动解析：win8=9200、win8rp=8400、win81=9600、
+  win10=清单 MinVersion 构建段（EdgeHTML 12-18 随 Win10 版本对应，ES6 在 10240+ 放行、fetch 需 14393+、async 需 15063+）。
+  build-signed 支持 `-CompatLevel all|off|<构建号>` 与 project.json 的 compatLevel（GUI「兼容级别」下拉框共用）；
+  ⑧ 按钮更名「兼容检查」。**既有 bug 修复**：Get-Content 对单行 JS 文件返回标量（非数组），$lines[$i] 变成按字符索引，
+  单行文件从未被真正扫描——已用 @() 包装修复并实测（Map：ie10 拦截/ie11 放行；ES6：ie10/ie11 拦截/edge 放行）。
 - **VS 模板 MinVersion 占位（2026-12-26 修复）**：VS 生成的 package.appxmanifest 惯用
   `MinVersion="10.0.0.0" MaxVersionTested="10.0.0.0"` 占位（实际最低版本由 VS 工程的
   TargetPlatformMinVersion 决定），直接导入会触发“MinVersion 不能低于基线 10.0.10240.0”报错。

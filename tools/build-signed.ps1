@@ -55,6 +55,10 @@ param(
   [switch]$AllowInsiderDowngrade,
   # 应用真的使用 WinJS 时才声明框架包依赖（同时回写 project.json 的 useWinJS；仅 win81/win8/win8rp，win10 会报错）
   [switch]$UseWinJS,
+  # 兼容性检查级别覆盖：all（全部规则最严）｜ off（跳过）｜ 数字（直接指定包目标最低 Windows
+  # 构建号，如 10240/15063/17763）。不传则读 project.json 的 compatLevel（空=跟随平台：
+  # win8=9200、win8rp=8400、win81=9600、win10=清单 MinVersion 的构建段，EdgeHTML 12-18 随版本对应）
+  [string]$CompatLevel = '',
   # 签名时通过公开时间戳服务器副署时间戳（不传则裸签名；显式传 -TimestampServer 也会启用）
   [string]$TimestampServer = '',
   [switch]$Timestamp
@@ -402,14 +406,39 @@ if ($capsWanted.Count -gt 0) {
   Write-Host ("  清单能力 OK：{0}" -f ($capsWanted -join ', '))
 }
 
-# ---- 6) 8.x（IE10/IE11 内核）静态兼容性检查 ----
-if ($pf.CompatCheck) {
-  $global:LASTEXITCODE = 0
-  & (Join-Path $PSScriptRoot 'check-80compat.ps1') | Out-Null
-  if ($LASTEXITCODE -ne 0) {
-    throw ("8.x 兼容性静态检查失败（exit {0}）：请先修复上方列出的语法/API 再构建（check-80compat.ps1）" -f $LASTEXITCODE)
+# ---- 6) 兼容性静态检查（按包目标最低构建号分级：规则按 Since 过滤）----
+# 目标构建解析：-CompatLevel（数字=直接指定目标最低构建；all=0 全部规则；off=跳过）
+#   > project.json 的 compatLevel > 平台档案 CompatMinBuild（win8=9200、win8rp=8400、win81=9600、
+#   win10=''=跟随清单 MinVersion 的构建段，即 EdgeHTML 12-18 随 Win10 版本自动对应）
+# -CompatCheck 保留为强制开关（级别 off 时按 ie10 最严检查）
+$compatLevel = ''
+if ($pj.PSObject.Properties['compatLevel'] -and $pj.compatLevel) { $compatLevel = [string]$pj.compatLevel }
+if ($CompatLevel) { $compatLevel = $CompatLevel }
+$minBuild = 0
+$skipCompat = $false
+switch ($compatLevel) {
+  'all' { $minBuild = 0 }
+  'off' { $skipCompat = $true }
+  '' {
+    if ($platform -eq 'win10') {
+      $minBuild = 10240
+      if ($win10MinVersion) {
+        $parts = $win10MinVersion.Split('.')
+        if ($parts.Count -ge 3) { $minBuild = [int]$parts[2] }
+      }
+    } else { $minBuild = $pf.CompatMinBuild }
   }
-  Write-Host '  8.x 兼容性静态检查通过（check-80compat.ps1）'
+  default { $minBuild = [int]$compatLevel }
+}
+if ($skipCompat) {
+  Write-Host '  兼容性静态检查：已关闭（compatLevel=off）'
+} else {
+  $global:LASTEXITCODE = 0
+  & (Join-Path $PSScriptRoot 'check-80compat.ps1') -MinBuild $minBuild | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    throw ("兼容性静态检查失败（目标最低构建 {0}，exit {1}）：请先修复上方列出的语法/API 再构建（check-80compat.ps1）" -f $minBuild, $LASTEXITCODE)
+  }
+  Write-Host ('  兼容性静态检查通过（目标最低构建 ' + $minBuild + '）')
 }
 
 # ---- 7) 纯 PowerShell 打包（pack.ps1 手写 ZIP；classic 结构可被 signtool 识别并签名）----

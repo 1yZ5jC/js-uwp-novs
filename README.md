@@ -87,7 +87,7 @@ js-uwp-novs/
 │  ├─ gui.ps1                  WPF 图形控制台（参数、生成、注册、打包、签名一键）
 │  ├─ winjs.ps1                官方 WinJS 框架包校验/已装版本查询/依赖安装辅助（PS3 兼容）
 │  ├─ get-winjs.ps1            校验 tools\WinJS\ 官方框架包（-Platform 选平台；-Install 安装缺失/过旧项）
-│  ├─ check-80compat.ps1       8.x（IE10/IE11 内核）兼容性静态检查（win8/win8rp/win81 构建自动执行）
+│  ├─ check-80compat.ps1       兼容性静态检查（按包目标最低构建号分级：win8=IE10、win8rp=IE10 RP、win81=IE11、win10=EdgeHTML 随 MinVersion；build-signed 自动执行，GUI 可选级别）
 │  ├─ build-signed.ps1         全平台统一一键构建（win10|win81|win8|win8rp → dist\<平台>\）：
 │  │                           共用页/BOM/清单校验 + 8.x 兼容检查 + 纯 PowerShell pack.ps1(classic)
 │  │                           + signtool 签名 + 包内自检 + 交付目录（含通用 install/dump-logs/测试指引）
@@ -318,6 +318,9 @@ powershell -File tools\import_vs.ps1 -ProjectDir "D:\path\to\MyApp" -ToToolchain
 win8 模板与 Win8RP 清单依据、WinJS 使用方式（含框架依赖 vs 本地拷贝）、应用能力（权限）管理、
 Win10 最低版本提醒与提升、"真 8.0 / 8RP 可用"三层保障——已迁至 **[docs/PLATFORMS.md](docs/PLATFORMS.md)**
 （2026-12-26 起，随内容累积；使用说明书等处"README 第 9 节"现指向该文件）。
+兼容性静态检查已改为**按包目标最低构建号分级**（规则标注 Since=特性可用的构建；目标 MinBuild < Since 才报）：
+win8/win8rp=IE10（最严）、win81=IE11（Map/Set 放行）、win10=EdgeHTML 12-18 随 MinVersion（ES6 放行、fetch 需 14393+、async 需 15063+）；
+GUI「兼容级别」下拉框与 `-CompatLevel all|off|<构建号>` 可覆盖；并修复单行 JS 文件不被扫描的既有 bug。
 
 ## 10. 深度全记录（全平台实测）
 
